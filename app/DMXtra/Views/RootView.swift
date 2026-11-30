@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AppTab: Hashable {
-    case fixtures, universe, controller
+    case fixtures, universe, music, controller
 }
 
 struct RootView: View {
@@ -16,6 +16,9 @@ struct RootView: View {
             UniverseView(showController: { tab = .controller })
                 .tabItem { Label("Universe", systemImage: "square.grid.4x3.fill") }
                 .tag(AppTab.universe)
+            MusicView(showController: { tab = .controller })
+                .tabItem { Label("Music", systemImage: "waveform") }
+                .tag(AppTab.music)
             ConnectView()
                 .tabItem { Label("Controller", systemImage: "antenna.radiowaves.left.and.right") }
                 .tag(AppTab.controller)
@@ -26,6 +29,7 @@ struct RootView: View {
             // Debug builds: `-DMXtraTab universe|controller` opens on that tab (for screenshots).
             switch UserDefaults.standard.string(forKey: "DMXtraTab") {
             case "universe": tab = .universe
+            case "music": tab = .music
             case "controller": tab = .controller
             default: break
             }

@@ -31,6 +31,8 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DMXtra talks to your DMX lighting controller on the local network.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Music mode listens to the room to make the lights follow the beat. Nothing is recorded or sent anywhere.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

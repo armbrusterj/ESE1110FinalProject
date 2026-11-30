@@ -4,6 +4,13 @@
 
 #include "secrets.h"  // copy include/secrets.example.h -> include/secrets.h
 
+// 1 = print every command sent to the WiFi chip and its raw reply, for
+// debugging connection problems. Turn on for one build without editing this file:
+//   PLATFORMIO_BUILD_FLAGS=-DWIFI_DEBUG=1 pio run -t upload
+#ifndef WIFI_DEBUG
+#define WIFI_DEBUG 0
+#endif
+
 // HTTP API reference: embedded/API.md
 constexpr const char* FIRMWARE_VERSION = "0.2.0";
 
@@ -67,21 +74,37 @@ void sendDmxPacket() {
 // instead of waiting for the next periodic refresh.
 void renderOutputs() { sendDmxPacket(); }
 
+// Waits `ms` milliseconds while keeping the DMX stream going, for the long
+// waits while WiFi connects.
+void delayWithDmx(unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) sendDmxPacket();
+    delay(1);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Patch: the controller's list of fixtures (id, name, type, start address).
 // Held in RAM, so it resets to the defaults on reboot.
 // ---------------------------------------------------------------------------
+constexpr uint8_t MAX_TYPE_CHANNELS = 7;
+
 struct FixtureType {
   const char* key;
   const char* label;
   uint8_t channelCount;
-  const char* channels[4];
+  const char* channels[MAX_TYPE_CHANNELS];
 };
 
 const FixtureType FIXTURE_TYPES[] = {
     {"dimmer", "Dimmer", 1, {"intensity"}},
     {"rgb", "RGB", 3, {"red", "green", "blue"}},
     {"rgbw", "RGBW", 4, {"red", "green", "blue", "white"}},
+    // 7-channel RGB par. strobe: 0-7 off, 8-255 slow to fast.
+    // mode: 0-10 RGB (channels 1-5), 11-60 fixed color, 61-110 gradient,
+    // 111-160 pulse, 161-210 jump. speed: the color or speed for modes 11-210.
+    {"par7", "RGB Par (7 ch)", 7, {"dimmer", "red", "green", "blue", "strobe", "mode", "speed"}},
 };
 constexpr int NUM_FIXTURE_TYPES = sizeof(FIXTURE_TYPES) / sizeof(FIXTURE_TYPES[0]);
 
@@ -163,51 +186,129 @@ WiFiServer server(80);
 // ---------------------------------------------------------------------------
 // WiFi
 // ---------------------------------------------------------------------------
+
+// Networks like AirPennNet-Device only let in registered hardware addresses.
+// Prints the board's WiFi MAC (WiFiS3 stores it in display order, mac[0]
+// first). Only valid once WiFi.begin() has put the module in station mode.
+void printMacAddress() {
+  uint8_t mac[6] = {0};
+  WiFi.macAddress(mac);
+  Serial.print("WiFi MAC address: ");
+  for (int i = 0; i < 6; i++) {
+    if (i > 0) Serial.print(':');
+    if (mac[i] < 0x10) Serial.print('0');
+    Serial.print(mac[i], HEX);
+  }
+  Serial.println();
+}
+
+// What a WiFi.status() code means, for the log.
+const char* wifiStatusName(int status) {
+  switch (status) {
+    case WL_NO_MODULE: return "no WiFi module";
+    case WL_IDLE_STATUS: return "idle: the module never started connecting";
+    case WL_NO_SSID_AVAIL: return "network not found";
+    case WL_SCAN_COMPLETED: return "scan completed";
+    case WL_CONNECTED: return "connected";
+    case WL_CONNECT_FAILED: return "connect failed: wrong password or not allowed in";
+    case WL_CONNECTION_LOST: return "connection lost";
+    case WL_DISCONNECTED: return "disconnected";
+    default: return "unknown";
+  }
+}
+
+// The WiFi chip (the ESP32-S3) runs its own firmware and talks to this board
+// over a serial link. An empty version means it isn't answering at all, and
+// then every scan also comes back empty.
+bool printWiFiModuleInfo() {
+  String version = WiFi.firmwareVersion();
+  Serial.print("WiFi module firmware: ");
+  if (version.length() == 0 || version == "0.0.0") {
+    Serial.println("(no reply)");
+    Serial.println("  The WiFi chip isn't answering. Reflash it: Arduino IDE > Tools > Firmware Updater,");
+    Serial.println("  or the espflash restore (short GND and Download while plugging in).");
+    return false;
+  }
+  Serial.print(version);
+  Serial.print(" (this library expects ");
+  Serial.print(WIFI_FIRMWARE_LATEST_VERSION);
+  Serial.println(")");
+  if (version < WIFI_FIRMWARE_LATEST_VERSION) {
+    Serial.println("  Older than expected: update it with Arduino IDE > Tools > Firmware Updater.");
+  }
+  return true;
+}
+
+// Scans and prints what the radio can hear. Returns true if WIFI_SSID is among them.
+bool scanAndReport() {
+  int n = WiFi.scanNetworks();
+  Serial.print("  Scan: ");
+  Serial.print(n);
+  Serial.println(" networks seen.");
+  if (n <= 0) {
+    Serial.println("  Nothing at all: on a campus that means the radio isn't working, not the network.");
+    return false;
+  }
+  bool found = false;
+  for (int i = 0; i < n; i++) {
+    bool mine = String(WiFi.SSID(i)) == WIFI_SSID;
+    found = found || mine;
+    if (i >= 12 && !mine) continue;  // keep the log short
+    Serial.print(mine ? "  * " : "    ");
+    Serial.print(WiFi.RSSI(i));
+    Serial.print(" dBm  enc ");
+    Serial.print(WiFi.encryptionType(i));
+    Serial.print("  ");
+    Serial.println(WiFi.SSID(i));
+  }
+  if (!found) {
+    Serial.print("  ");
+    Serial.print(WIFI_SSID);
+    Serial.println(" isn't among them: check the name in secrets.h (it's case-sensitive) and that it's 2.4 GHz.");
+  } else {
+    Serial.println("  (* = yours. Visible but not joining: check the password or the MAC registration.)");
+  }
+  return found;
+}
+
 void connectWiFi() {
+  static bool infoPrinted = false;
+
   if (WiFi.status() == WL_NO_MODULE) {
     Serial.println("ERROR: WiFi module not found");
-    while (true) delay(1000);
+    while (true) delayWithDmx(1000);
   }
 
-  if (String(WiFi.firmwareVersion()) < WIFI_FIRMWARE_LATEST_VERSION) {
-    Serial.println("Note: WiFi firmware update available (Arduino IDE > Tools > Firmware Updater)");
-  }
+  if (!infoPrinted) printWiFiModuleInfo();
 
   while (WiFi.status() != WL_CONNECTED) {
     Serial.print("Connecting to ");
     Serial.println(WIFI_SSID);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);  // blocks for up to ~10s
+    unsigned long started = millis();
+    int result = WiFi.begin(WIFI_SSID, WIFI_PASS);  // blocks for up to ~10s
+    if (!infoPrinted) {
+      printMacAddress();
+      infoPrinted = true;
+    }
     if (WiFi.status() != WL_CONNECTED) {
-      Serial.print("  failed (status ");
-      Serial.print(WiFi.status());
-      Serial.println("). Scanning for networks...");
-      int n = WiFi.scanNetworks();
-      bool found = false;
-      for (int i = 0; i < n; i++) {
-        if (String(WiFi.SSID(i)) == WIFI_SSID) {
-          found = true;
-          Serial.print("  found ");
-          Serial.print(WIFI_SSID);
-          Serial.print(" RSSI ");
-          Serial.print(WiFi.RSSI(i));
-          Serial.print(" dBm, encryption type ");
-          Serial.println(WiFi.encryptionType(i));
-        }
-      }
-      if (!found) {
-        Serial.print("  ");
-        Serial.print(WIFI_SSID);
-        Serial.print(" not visible. ");
-        Serial.print(n);
-        Serial.println(" networks seen.");
-      }
+      int status = WiFi.status();
+      Serial.print("  failed after ");
+      Serial.print((millis() - started) / 1000.0, 1);
+      Serial.print(" s: begin() returned ");
+      Serial.print(result);
+      Serial.print(", status ");
+      Serial.print(status);
+      Serial.print(" (");
+      Serial.print(wifiStatusName(status));
+      Serial.println(")");
+      scanAndReport();
       Serial.println("  retrying in 5s...");
-      delay(5000);
+      delayWithDmx(5000);
     }
   }
 
   // DHCP can take a moment after association before the IP is valid.
-  while (WiFi.localIP() == IPAddress(0, 0, 0, 0)) delay(100);
+  while (WiFi.localIP() == IPAddress(0, 0, 0, 0)) delayWithDmx(100);
 
   Serial.print("Connected! Server at http://");
   Serial.println(WiFi.localIP());
@@ -469,7 +570,7 @@ void handleUpdateFixture(WiFiClient& client, Fixture& f, const String& body) {
   }
   if (newAddress >= 0 && newAddress != f.address) {
     // The fixture's current look moves with it; old channels go dark.
-    uint8_t current[4];
+    uint8_t current[MAX_TYPE_CHANNELS];
     for (int i = 0; i < t.channelCount; i++) {
       current[i] = universe[f.address - 1 + i];
       universe[f.address - 1 + i] = 0;
@@ -685,9 +786,14 @@ void setup() {
 
   beginDmx();
   sendDmxPacket();  // start dark
+  Serial.println("DMX output on D1 (shield TX), DE on D2");
 
   loadDefaultPatch();
 
+#if WIFI_DEBUG
+  Serial.println("WIFI_DEBUG: showing the raw conversation with the WiFi chip");
+  modem.debug(Serial, 2);
+#endif
   connectWiFi();
   server.begin();
 }

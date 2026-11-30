@@ -53,6 +53,7 @@ struct FixtureControlView: View {
                         name: name,
                         channel: fixture.address + index,
                         value: valueBinding(fixture: fixture, index: index),
+                        ranges: ChannelRanges.ranges(type: fixture.type, channel: name),
                         onEditingChanged: { model.setEditing($0, fixtureID: fixture.id) }
                     )
                 }
@@ -96,7 +97,13 @@ struct ChannelFader: View {
     let name: String
     let channel: Int
     @Binding var value: Double
+    /// Named value ranges (e.g. a mode channel's modes), shown as a menu.
+    var ranges: [ChannelRange]? = nil
     let onEditingChanged: (Bool) -> Void
+
+    private var currentRange: ChannelRange? {
+        ranges?.first { $0.values.contains(Int(value)) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -107,6 +114,16 @@ struct ChannelFader: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
+                if let ranges {
+                    Menu(currentRange?.label ?? "Other") {
+                        ForEach(ranges, id: \.self) { range in
+                            Button("\(range.label) (\(range.values.lowerBound)–\(range.values.upperBound))") {
+                                value = Double(range.presetValue)
+                            }
+                        }
+                    }
+                    .fixedSize()
+                }
                 Text("\(Int(value))")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -122,7 +139,7 @@ struct ChannelFader: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name.capitalized), channel \(channel)")
-        .accessibilityValue("\(Int(value))")
+        .accessibilityValue(currentRange.map { "\(Int(value)), \($0.label)" } ?? "\(Int(value))")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: value = min(255, value + 5)

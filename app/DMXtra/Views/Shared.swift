@@ -42,11 +42,14 @@ extension Color {
 }
 
 extension Fixture {
-    /// What the fixture looks like, for color fixtures. White (if any) brightens it.
+    /// What the fixture looks like, for color fixtures. White (if any) brightens
+    /// it and a master dimmer (if any) scales it.
     var previewColor: Color? {
         guard let rgb = rgbChannelIndices else { return nil }
-        let w = whiteChannelIndex.map { values[$0] } ?? 0
-        func v(_ i: Int) -> Int { min(255, (values.indices.contains(i) ? values[i] : 0) + w) }
+        func value(_ i: Int?) -> Int? { i.flatMap { values.indices.contains($0) ? values[$0] : nil } }
+        let w = value(whiteChannelIndex) ?? 0
+        let dim = Double(value(dimmerChannelIndex) ?? 255) / 255
+        func v(_ i: Int) -> Int { Int((Double(min(255, (value(i) ?? 0) + w)) * dim).rounded()) }
         return Color(dmxRed: v(rgb.red), green: v(rgb.green), blue: v(rgb.blue))
     }
 }

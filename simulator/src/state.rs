@@ -27,6 +27,12 @@ pub const FIXTURE_TYPES: &[FixtureType] = &[
     FixtureType { key: "dimmer", label: "Dimmer", channels: &["intensity"] },
     FixtureType { key: "rgb", label: "RGB", channels: &["red", "green", "blue"] },
     FixtureType { key: "rgbw", label: "RGBW", channels: &["red", "green", "blue", "white"] },
+    // 7-channel RGB par: see par.rs for how it behaves.
+    FixtureType {
+        key: "par7",
+        label: "RGB Par (7 ch)",
+        channels: &["dimmer", "red", "green", "blue", "strobe", "mode", "speed"],
+    },
 ];
 
 pub fn find_type(key: &str) -> Option<usize> {

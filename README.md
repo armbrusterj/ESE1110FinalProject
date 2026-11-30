@@ -43,14 +43,18 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
   stored. Fixtures are named views onto it.
 - Keeps a **patch of up to 32 fixtures**, each with a name, a type and a start address. Fixtures
   can't overlap.
-- **Fixture types** come from the controller (`GET /fixture-types`): Dimmer (1 channel), RGB (3) and
-  RGBW (4). Clients don't hard-code them.
+- **Fixture types** come from the controller (`GET /fixture-types`): Dimmer (1 channel), RGB (3),
+  RGBW (4) and **RGB Par (7 ch)**. The par's channels are dimmer, red, green, blue, strobe, mode
+  (RGB, fixed color, gradient, pulse, jump) and speed. Clients don't hard-code the list.
 - **JSON HTTP API** on port 80: read and patch fixtures (`/fixtures`), read and write raw channels
   (`/dmx`), and `/blackout`. Errors come back as `{"error": "..."}` with clear status codes (400,
   404, 405, 409 overlap, 413 body too large, 507 patch full). Full reference:
   [`embedded/API.md`](embedded/API.md).
-- **DMX output** through an RS-485 shield on the hardware UART (D0 RX, D1 TX, D2 driver enable).
-  The full 512-channel universe is sent continuously at 250 kbaud, and right away after any change.
+- **DMX output** through a Conceptinetics DMX RDM Shield (CTC-DRA-10-1): the universe goes out
+  on the shield's XLR about 40 times a second, so every change made through the API reaches real
+  fixtures. Shield jumpers: TX and RX on **uart**, the third on **DE**, and **EN**. The
+  firmware drives D1 (data) and D2 (transmit enable), and sends the full 512-channel universe
+  at 250 kbaud, plus right away after any change. Without the shield, the firmware still runs.
 - Boots with a default patch: "Wash 1" at address 1 and "Wash 2" at address 4. The patch resets on
   reboot.
 
@@ -58,13 +62,34 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
 
 - **Fixtures**: the patch at a glance, with each fixture's current color, type and channels.
   Add a fixture (with a "next free address" suggestion), or swipe to delete one.
-- **Fixture control**: a color picker for RGB and RGBW fixtures, plus a fader for every channel.
+- **Fixture control**: a color picker for color fixtures, plus a fader for every channel.
   Fixture types the app has never seen still work: they get one labelled fader per channel.
+  - On an RGB Par, the strobe and mode faders also get a menu of their ranges (Off/Strobe; RGB,
+    Fixed color, Gradient, Pulse, Jump).
+  - Picking a color puts the par back in RGB mode, and raises its dimmer if it was at 0.
+  - In music mode, a par whose colors follow the music is held in RGB mode. Turn its colors Off
+    and it keeps running its own program, so its dimmer can still pulse to the bass.
 - **Edit fixtures**: rename, re-address or delete a fixture. Overlaps and other errors show the
   controller's own message.
 - **Universe**: all 512 channels in a grid, colored by fixture, with a legend. Tap a channel to set
   its value directly.
-- **Blackout** button on every screen.
+- **Music**: listens to the device's microphone (the Mac's built-in mic, or the iPhone's) and makes
+  fixture channels follow the music. An FFT splits each ~43 ms of audio into low, mid and high
+  bands.
+  - **Tempo:** comes from bass hits (auto), or from a manual BPM you set with a stepper or tap
+    tempo.
+  - **Each light** follows either its own **Channels** or a **Color shift**, set up on that
+    light's page.
+  - **Color shift:** every peak past the trigger line switches the light to the next color of
+    its palette, or to a random one. Each light has its own **Gain** (which peaks count) and
+    **Smoothness** (how long each color holds and fades).
+  - **Channels:** each one is **Off**, **Flash** (on/off) or **Fade** (analog), following the
+    **BPM**, **Low**, **Mid** or **High** source.
+  - **Sync Modes:** save these settings under a name and switch between them.
+  - **Privacy:** audio is analyzed on the device and never recorded.
+  - **Controller:** it sends at most 20 updates a second as `POST /dmx`, so it works with the
+    board or the simulator and needs no firmware changes.
+- **Blackout** button on every screen. It also turns music mode off.
 - **Controller**: enter the board's address (IP or hostname, optional port). It's saved and
   reconnected on launch. Shows the controller's name, firmware version, universe size and fixture
   count.
@@ -79,7 +104,9 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
 
 - Serves the **same HTTP API as the firmware**, with the same status codes, error messages and
   validation rules, so the app can't tell it apart from the board.
-- Shows **one card per light**: its output color, start address and channel values. Every patched
+- Shows **one card per light**: its output color, start address and channel values. An RGB Par
+  card plays the fixture's dimmer, strobe and color programs (fixed color, gradient, pulse, jump)
+  live. Every patched
   fixture has a card, whether it was added from the simulator or by the app over HTTP, and all
   cards work the same way: change the address to re-patch, or **Remove** to unpatch.
 - **Add light** form, the **controller patch** as clients see it, a **universe** grid of all 512
@@ -136,6 +163,26 @@ Needs [PlatformIO](https://platformio.org) (the VS Code extension or the CLI).
 
 3. Note the IP address it prints, and enter it in the app's **Controller** tab. Port 80 is the
    default, so no port is needed. Your phone or Mac must be on the same network as the board.
+
+#### DMX shield and fixtures
+
+1. Unplug the board from power first. Then set the shield's jumpers:
+   - TX → **TX-uart**
+   - RX → **RX-uart**
+   - the third jumper → **DE**
+   - the enable jumper → **EN**
+2. Stack the shield on the R4.
+3. Run a DMX cable from the shield's XLR to the first fixture's DMX in. On a controller the
+   output is normally the female socket. If the shield has both, they're usually the same line. Daisy-chain the
+   other fixtures, and put a 120 Ω terminator on the last fixture's DMX out.
+4. On each fixture, set its DMX start address and its channel mode so they match its patch in the
+   app. For example, an RGB fixture patched at address 1 needs its 3-channel (RGB) mode at
+   address 001. Fixtures whose modes start with a master dimmer channel can be patched as a
+   Dimmer followed by an RGB fixture at the next address.
+
+On the UNO R4, D0/D1 (`Serial1`) are separate from USB, so you can upload with the shield on
+EN. If an upload ever fails with the shield fitted, move the jumper to NOT EN, upload, then
+move it back.
 
 ## Tests
 
