@@ -510,6 +510,292 @@ struct MusicModeTests {
         music.setManualBPM(99.6)
         #expect(music.config.manualBPM == 100)
     }
+
+    @Test func fixtureModesAndColorShiftAreSavedInSyncModes() throws {
+        let defaults = freshDefaults()
+        let music = MusicMode(defaults: defaults)
+        let wash = fixture(["red", "green", "blue"])
+        music.setMode(.colorShift, for: wash)
+        music.updateColorShift(for: wash) {
+            $0.order = .random
+            $0.smoothness = 0.2
+        }
+        let mode = try #require(music.saveNewMode(named: "Shift"))
+
+        music.setMode(.channels, for: wash)
+        music.updateColorShift(for: wash) { $0.order = .sequence }
+        music.applyMode(id: mode.id)
+        #expect(music.mode(for: wash) == .colorShift)
+        #expect(music.colorShift(for: wash).order == .random)
+        #expect(music.colorShift(for: wash).smoothness == 0.2)
+
+        let relaunched = MusicMode(defaults: defaults)
+        #expect(relaunched.mode(for: wash) == .colorShift)
+        #expect(relaunched.colorShift(for: wash).order == .random)
+    }
+
+    @Test func eachLightHasItsOwnColorShiftSettings() {
+        let music = MusicMode(defaults: freshDefaults())
+        let a = fixture(["red", "green", "blue"], name: "A")
+        let b = fixture(["red", "green", "blue"], name: "B")
+        music.updateColorShift(for: a) { $0.gain = 2.5 }
+        #expect(music.colorShift(for: a).gain == 2.5)
+        #expect(music.colorShift(for: b).gain == 1)
+        // Back to the defaults: nothing stored.
+        music.updateColorShift(for: a) { $0.gain = 1 }
+        #expect(music.config.colorShifts.isEmpty)
+    }
+
+    @Test func paletteStaysBetweenOneAndEightColors() {
+        let music = MusicMode(defaults: freshDefaults())
+        let wash = fixture(["red", "green", "blue"])
+        for _ in 0..<20 { music.addPaletteColor(for: wash) }
+        #expect(music.colorShift(for: wash).palette.count == ColorShiftSettings.maxColors)
+        for _ in 0..<20 { music.removePaletteColor(at: 0, for: wash) }
+        #expect(music.colorShift(for: wash).palette.count == 1)
+        music.setPaletteColor(.blue, at: 0, for: wash)
+        #expect(music.colorShift(for: wash).palette == [.blue])
+    }
+}
+
+// MARK: - Color shift
+
+struct ColorShiftTests {
+    private func settings(_ palette: [DMXColor] = [.red, .blue, .magenta], order: ColorOrder = .sequence,
+                          gain: Double = 1, smoothness: Double = 0.5) -> ColorShiftSettings {
+        ColorShiftSettings(palette: palette, order: order, gain: gain, smoothness: smoothness)
+    }
+
+    /// Plays `levels` at 50 ms per frame; returns the color after each frame.
+    private func play(_ shift: inout ColorShift, _ levels: [Double], _ s: ColorShiftSettings,
+                      from start: TimeInterval = 0) -> [DMXColor?] {
+        levels.enumerated().map { i, level in
+            shift.step(level: level, settings: s, at: start + Double(i) * 0.05)
+            return shift.color
+        }
+    }
+
+    /// `count` hits: `on` frames loud, then `off` frames quiet.
+    private func hits(_ count: Int, level: Double = 1, on: Int = 3, off: Int = 5) -> [Double] {
+        (0..<count).flatMap { _ in Array(repeating: level, count: on) + Array(repeating: 0, count: off) }
+    }
+
+    @Test func paletteAdvancesOnEachPeak() {
+        var shift = ColorShift(seed: 1)
+        let colors = play(&shift, hits(4), settings())
+        #expect(shift.triggerCount == 4)
+        #expect(colors[0] == .red)
+        #expect(colors[8] == .blue)
+        #expect(colors[16] == .magenta)
+        #expect(colors[24] == .red)  // back round to the start
+    }
+
+    @Test func oneHitIsOneTrigger() {
+        var shift = ColorShift(seed: 1)
+        // Loud for a second, sagging to 0.6 (still above the release level), then loud again.
+        _ = play(&shift, Array(repeating: 1, count: 20) + [0.6, 0.6] + Array(repeating: 1, count: 5), settings())
+        #expect(shift.triggerCount == 1)
+        // A real dip below the release level, then another hit.
+        _ = play(&shift, [0.3, 0.3, 1, 1], settings(), from: 2)
+        #expect(shift.triggerCount == 2)
+    }
+
+    @Test func gainDecidesWhatCountsAsAPeak() {
+        var quiet = ColorShift(seed: 1)
+        _ = play(&quiet, hits(3, level: 0.5), settings(gain: 1))
+        #expect(quiet.triggerCount == 0)
+
+        var boosted = ColorShift(seed: 1)
+        _ = play(&boosted, hits(3, level: 0.5), settings(gain: 2))
+        #expect(boosted.triggerCount == 3)
+    }
+
+    @Test func randomColorsChangeEveryTime() {
+        var shift = ColorShift(seed: 42)
+        let colors = play(&shift, hits(10), settings(order: .random))
+        let picked = stride(from: 0, to: colors.count, by: 8).compactMap { colors[$0] }
+        #expect(picked.count == 10)
+        for (a, b) in zip(picked, picked.dropFirst()) { #expect(a != b) }
+    }
+
+    @Test func emptyPaletteFallsBackToRandom() {
+        var shift = ColorShift(seed: 3)
+        _ = play(&shift, hits(1), settings([]))
+        #expect(shift.color != nil)
+    }
+
+    @Test func smoothnessShapesTheFade() {
+        // 0%: the color stays on.
+        #expect(ColorShift.brightness(afterRelease: 60, smoothness: 0) == 1)
+        // 100%: gone as soon as the peak ends.
+        #expect(ColorShift.brightness(afterRelease: 0, smoothness: 1) == 0)
+        // 50%: holds 0.5 s, then fades over 1 s.
+        #expect(ColorShift.brightness(afterRelease: 0.4, smoothness: 0.5) == 1)
+        #expect(abs(ColorShift.brightness(afterRelease: 1.0, smoothness: 0.5) - 0.5) < 1e-9)
+        #expect(ColorShift.brightness(afterRelease: 1.6, smoothness: 0.5) == 0)
+        // Higher smoothness fades sooner.
+        #expect(ColorShift.brightness(afterRelease: 0.8, smoothness: 0.8)
+                < ColorShift.brightness(afterRelease: 0.8, smoothness: 0.3))
+    }
+
+    @Test func brightnessFollowsThePeakThenFades() {
+        var shift = ColorShift(seed: 1)
+        #expect(shift.brightness == 0)  // dark until the first peak
+        _ = play(&shift, [1, 1], settings(smoothness: 1))
+        #expect(shift.brightness == 1)
+        _ = play(&shift, [0], settings(smoothness: 1), from: 0.1)
+        #expect(shift.brightness == 0)
+
+        var steady = ColorShift(seed: 1)
+        _ = play(&steady, [1, 0, 0, 0, 0, 0], settings(smoothness: 0))
+        #expect(steady.brightness == 1)  // persists until the next peak
+    }
+
+    @Test func channelValuesByName() {
+        var shift = ColorShift(seed: 1)
+        _ = play(&shift, [1], settings([DMXColor(red: 255, green: 255, blue: 255)]))
+        // RGBW: white takes the shared part.
+        #expect(shift.values(for: ["red", "green", "blue", "white"]) == [0, 0, 0, 255])
+        // Dimmer present: color stays full, the dimmer carries the brightness.
+        #expect(shift.values(for: ["Intensity", "red", "pan"]) == [255, 255, nil])
+
+        var amber = ColorShift(seed: 1)
+        _ = play(&amber, [1], settings([.amber]))
+        #expect(amber.values(for: ["red", "green", "blue"]) == [255, 120, 0])
+    }
+
+    @Test func manualBPMTriggersOnTheMetronome() {
+        var config = SyncConfig(bpmMode: .manual, manualBPM: 120)
+        config.setMode(.colorShift, forFixture: "Wash 1")
+        config.setColorShift(settings([.red, .blue]), forFixture: "Wash 1")
+        var engine = SyncEngine(config: config, seed: 1)
+        let wash = fixture(["red", "green", "blue"])
+
+        engine.step(MusicFrame(), at: 0)  // first metronome beat
+        #expect(engine.values(for: wash) == [255, 0, 0])
+        engine.step(MusicFrame(), at: 0.5)  // next beat
+        #expect(engine.values(for: wash) == [0, 0, 255])
+        #expect(engine.colorShifts["Wash 1"]?.triggerCount == 2)
+    }
+
+    @Test func eachLightTriggersByItsOwnGain() {
+        var config = SyncConfig()
+        config.setMode(.colorShift, forFixture: "Quiet")
+        config.setMode(.colorShift, forFixture: "Boosted")
+        config.setColorShift(settings([.red], gain: 1), forFixture: "Quiet")
+        config.setColorShift(settings([.blue], gain: 2), forFixture: "Boosted")
+        var engine = SyncEngine(config: config, seed: 1)
+        engine.step(MusicFrame(bass: 0.5), at: 0)  // 0.5 × 1 misses the line; 0.5 × 2 passes it
+
+        #expect(engine.values(for: fixture(["red", "green", "blue"], name: "Quiet")) == [0, 0, 0])
+        #expect(engine.values(for: fixture(["red", "green", "blue"], name: "Boosted")) == [0, 0, 255])
+    }
+
+    @Test func eachFixtureUsesItsOwnMode() {
+        var config = SyncConfig()
+        config.setMode(.colorShift, forFixture: "Shift")
+        config.setColorShift(settings([.blue]), forFixture: "Shift")
+        var engine = SyncEngine(config: config, seed: 1)
+        engine.step(MusicFrame(bass: 1, mid: 0.5, high: 0), at: 0)
+
+        #expect(engine.values(for: fixture(["red", "green", "blue"], name: "Shift")) == [0, 0, 255])
+        // Default channel settings: red flashes on BPM (no beat), green fades on Mid, blue on High.
+        #expect(engine.values(for: fixture(["red", "green", "blue"], name: "Other")) == [0, 128, 0])
+    }
+
+    @Test func settingsSavedBeforeColorShiftStillLoad() throws {
+        let old = #"{"bpmMode":"manual","manualBPM":98,"channels":[]}"#
+        let config = try JSONDecoder().decode(SyncConfig.self, from: Data(old.utf8))
+        #expect(config.bpmMode == .manual)
+        #expect(config.manualBPM == 98)
+        #expect(config.fixtureModes.isEmpty)
+        #expect(config.colorShifts.isEmpty)
+    }
+
+    @Test func hueColorsAreFullySaturated() {
+        #expect(DMXColor(hue: 0) == .red)
+        #expect(DMXColor(hue: 240) == .blue)
+        #expect(DMXColor(hue: -120) == .blue)
+    }
+
+    @Test func colorChangesAreAtLeast200msApart() {
+        var shift = ColorShift(seed: 1)
+        // A peak every 100 ms for 2 s: 20 peaks.
+        _ = play(&shift, hits(20, on: 1, off: 1), settings())
+        #expect(shift.triggerCount <= 10)
+        #expect(shift.triggerCount >= 5)
+    }
+}
+
+// MARK: - Spike filtering
+
+struct SpikeFilterTests {
+    private let hop = 512.0 / 48_000
+
+    /// Feeds `hops` of the same bands; returns the bass level after each.
+    private func feed(_ n: inout LevelNormalizer, _ hops: Int, bass: Double, other: Double = 0.1) -> [Double] {
+        (0..<hops).map { _ in n.update(AudioBands(bass: bass, mid: other, high: other), silent: false, floor: 0).0 }
+    }
+
+    @Test func aOneHopSpikeBarelyRegisters() {
+        var filtered = LevelNormalizer(interval: hop, spikeFilter: 0.5)
+        _ = feed(&filtered, 300, bass: 0.01)  // ~3 s of quiet bass
+        let spike = feed(&filtered, 1, bass: 1) + feed(&filtered, 5, bass: 0.01)
+        #expect(spike.max()! < SyncEngine.flashThreshold)
+
+        // With the filter off, the same spike reads as full.
+        var unfiltered = LevelNormalizer(interval: hop, spikeFilter: 0)
+        _ = feed(&unfiltered, 300, bass: 0.01)
+        #expect(feed(&unfiltered, 1, bass: 1).max()! > 0.99)
+    }
+
+    @Test func aRealHitStillGetsThrough() {
+        var n = LevelNormalizer(interval: hop, spikeFilter: 0.5)
+        _ = feed(&n, 300, bass: 0.01)
+        let hit = feed(&n, 10, bass: 1)  // ~107 ms, like a kick
+        #expect(hit.max()! > 0.85)
+    }
+
+    @Test func smallSpikesInAQuietPassageStaySmall() {
+        var n = LevelNormalizer(interval: hop, spikeFilter: 0.5)
+        _ = feed(&n, Int(10 / hop), bass: 1)      // 10 s loud
+        _ = feed(&n, Int(15 / hop), bass: 0.1)    // 15 s quiet
+        let bump = feed(&n, 10, bass: 0.2)         // a small bump, twice the quiet level
+        // Without the song-level floor this would read close to full.
+        #expect(bump.max()! < 0.6)
+    }
+
+    @Test func flashHasHysteresis() {
+        var on = false
+        let pattern = [0.5, 0.65, 0.5, 0.55, 0.46, 0.4, 0.55, 0.6]
+        let states = pattern.map { level -> Bool in
+            on = SyncEngine.flashOn(level, wasOn: on)
+            return on
+        }
+        #expect(states == [false, true, true, true, true, false, false, true])
+    }
+
+    @Test func clicksAreFilteredButKicksAreNot() throws {
+        // Two 10 ms bass clicks and two real kicks, same peak amplitude, over light noise.
+        var audio = Synth.audio(seconds: 4, kicks: [2.5, 3.5], noise: 0.005, seed: 9)
+        for start in [0.5, 1.5] {
+            let first = Int(start * Synth.rate)
+            for i in first..<first + Int(0.01 * Synth.rate) {
+                audio[i] += 0.5 * Float(sin(2 * .pi * 55 * Double(i - first) / Synth.rate))
+            }
+        }
+        let run = try Run(audio)
+        func peak(near t: Double) -> Double {
+            let hop = Double(AudioPipeline.hopSize) / Synth.rate
+            let range = Int(t / hop)..<Int((t + 0.3) / hop)
+            return range.map { run.frames[$0].bass }.max() ?? 0
+        }
+        // Clicks stay under the Flash line; kicks clear the color-shift line (at gain 1×).
+        #expect(peak(near: 0.5) < SyncEngine.flashThreshold, "click 1: \(peak(near: 0.5))")
+        #expect(peak(near: 1.5) < SyncEngine.flashThreshold, "click 2: \(peak(near: 1.5))")
+        #expect(peak(near: 2.5) > ColorShift.threshold, "kick 1: \(peak(near: 2.5))")
+        #expect(peak(near: 3.5) > ColorShift.threshold, "kick 2: \(peak(near: 3.5))")
+    }
 }
 
 struct MusicHelpersTests {

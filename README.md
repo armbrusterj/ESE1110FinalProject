@@ -67,8 +67,13 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
 - **Music**: listens to the device's microphone (the Mac's built-in mic, or the iPhone's) and makes
   fixture channels follow the music. An FFT splits each ~43 ms of audio into low, mid and high
   bands.
-  - **Tempo:** comes from bass hits (auto), or from a manual BPM you set with a slider or tap
+  - **Tempo:** comes from bass hits (auto), or from a manual BPM you set with a stepper or tap
     tempo.
+  - **Each light** follows either its own **Channels** or a **Color shift**, set up on that
+    light's page.
+  - **Color shift:** every peak past the trigger line switches the light to the next color of
+    its palette, or to a random one. Each light has its own **Gain** (which peaks count) and
+    **Smoothness** (how long each color holds and fades).
   - **Channels:** each one is **Off**, **Flash** (on/off) or **Fade** (analog), following the
     **BPM**, **Low**, **Mid** or **High** source.
   - **Sync Modes:** save these settings under a name and switch between them.

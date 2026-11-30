@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Music mode: each channel follows the beat or a frequency band from the microphone.
+/// Music mode: fixtures follow the beat or the frequency bands from the microphone.
 struct MusicView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -16,6 +16,7 @@ struct MusicView: View {
                 }
             }
             .navigationTitle("Music")
+            .navigationDestination(for: Fixture.ID.self) { FixtureMusicView(fixtureID: $0) }
             .controllerChrome()
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -24,6 +25,8 @@ struct MusicView: View {
         }
     }
 }
+
+// MARK: - Main screen
 
 private struct MusicForm: View {
     @Environment(AppModel.self) private var model
@@ -37,62 +40,28 @@ private struct MusicForm: View {
     @State private var nameDraft = ""
     @State private var confirmingDelete = false
 
+    private var music: MusicMode { model.music }
+
     var body: some View {
-        @Bindable var music = model.music
-
         Form {
-            listenSection(music)
-            syncModeSection(music)
-            tempoSection(music)
-            hearsSection(music)
-
-            if model.fixtures.isEmpty {
-                Section("Channels") {
-                    Text("No fixtures patched.").foregroundStyle(.secondary)
-                }
-            }
-            ForEach(model.fixtures) { fixture in
-                Section {
-                    ForEach(fixture.channels.indices, id: \.self) { index in
-                        ChannelSyncRow(fixture: fixture, index: index)
-                    }
-                } header: {
-                    HStack {
-                        Text(fixture.name)
-                        Spacer()
-                        Text(fixture.channelsDescription)
-                    }
-                }
-            }
-
-            Section {
-                Slider(value: $music.gate, in: 0...0.7) {
-                    Text("Ignore sounds below")
-                } minimumValueLabel: {
-                    Text("Quiet")
-                } maximumValueLabel: {
-                    Text("Loud")
-                }
-            } header: {
-                Text("Noise gate")
-            } footer: {
-                Text("With the music off, set this just above where the Input bar sits so room noise doesn't count.")
-            }
+            listenSection
+            syncModeSection
+            tempoSection
+            lightsSection
+            tuningSection
         }
         .formStyle(.grouped)
-        .alert(namingTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+        .alert(naming == .new ? "Save Sync Mode" : "Rename Sync Mode",
+               isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Name", text: $nameDraft)
             Button("Save") { commitName() }
                 .disabled(nameDraft.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("A Sync Mode saves the BPM mode, the manual BPM and every channel's setting.")
+            Text("Saves the tempo and every light's settings: its mode, channels and color shift.")
         }
-        .confirmationDialog(
-            "Delete “\(music.selectedMode?.name ?? "")”?",
-            isPresented: $confirmingDelete,
-            titleVisibility: .visible
-        ) {
+        .confirmationDialog("Delete “\(music.selectedMode?.name ?? "")”?",
+                            isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete Sync Mode", role: .destructive) {
                 if let id = music.selectedModeID { music.deleteMode(id: id) }
             }
@@ -101,9 +70,9 @@ private struct MusicForm: View {
         }
     }
 
-    // MARK: - Sections
+    // MARK: Listen
 
-    private func listenSection(_ music: MusicMode) -> some View {
+    private var listenSection: some View {
         Section {
             Toggle(isOn: Binding(
                 get: { music.isOn },
@@ -117,166 +86,227 @@ private struct MusicForm: View {
             )) {
                 Label("Listen to the microphone", systemImage: "waveform")
             }
-            statusRow(music)
+            if music.status != .off {
+                HStack(spacing: 10) {
+                    statusLabel
+                    Spacer()
+                    BeatDot(level: music.levels.beatFade)
+                    Text(music.bpm > 0 ? "\(Int(music.bpm.rounded())) BPM" : "— BPM")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                ProgressView(value: min(max(music.inputMeter, 0), 1))
+                    .tint(music.isSilent ? .orange : .green)
+                    .accessibilityLabel("Input level")
+            }
         } footer: {
-            Text("While this is on, synced channels follow the music and override their faders. Channels set to Off keep their fader values.")
+            Text("Synced lights override their faders while this is on.")
         }
     }
 
-    private func syncModeSection(_ music: MusicMode) -> some View {
+    @ViewBuilder private var statusLabel: some View {
+        switch music.status {
+        case .off:
+            EmptyView()
+        case .starting:
+            Label("Starting…", systemImage: "hourglass").foregroundStyle(.secondary)
+        case .listening:
+            if music.isSilent && !music.isManualBPM {
+                Label("Too quiet", systemImage: "speaker.slash").foregroundStyle(.orange)
+            } else {
+                Label("Listening", systemImage: "music.note").foregroundStyle(.green)
+            }
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        }
+    }
+
+    // MARK: Sync Mode
+
+    private var syncModeSection: some View {
         Section {
-            Picker("Sync Mode", selection: Binding<UUID?>(
-                get: { music.selectedModeID },
-                set: { id in
-                    if let id {
-                        music.applyMode(id: id)
-                    } else {
-                        music.deselectMode()
+            LabeledContent("Sync Mode") {
+                Menu {
+                    Picker("Sync Mode", selection: Binding<UUID?>(
+                        get: { music.selectedModeID },
+                        set: { id in
+                            if let id { music.applyMode(id: id) } else { music.deselectMode() }
+                        }
+                    )) {
+                        Text("None").tag(UUID?.none)
+                        ForEach(music.syncModes) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    if music.hasUnsavedChanges {
+                        Button("Save Changes", systemImage: "square.and.arrow.down") {
+                            music.saveChangesToSelectedMode()
+                        }
+                    }
+                    Button("Save as New…", systemImage: "plus") {
+                        nameDraft = ""
+                        naming = .new
+                    }
+                    if let selected = music.selectedMode {
+                        Button("Rename…", systemImage: "pencil") {
+                            nameDraft = selected.name
+                            naming = .rename(selected.id)
+                        }
+                        Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(music.selectedMode?.name ?? "None")
+                        if music.hasUnsavedChanges { Text("· edited").foregroundStyle(.orange) }
                     }
                 }
-            )) {
-                Text("None").tag(UUID?.none)
-                ForEach(music.syncModes) { mode in
-                    Text(mode.name).tag(Optional(mode.id))
-                }
-            }
-
-            if let selected = music.selectedMode, music.hasUnsavedChanges {
-                Button("Save Changes to “\(selected.name)”") { music.saveChangesToSelectedMode() }
-            }
-            Button("Save as New Sync Mode…") {
-                nameDraft = ""
-                naming = .new
-            }
-            if let selected = music.selectedMode {
-                Button("Rename “\(selected.name)”…") {
-                    nameDraft = selected.name
-                    naming = .rename(selected.id)
-                }
-                Button("Delete “\(selected.name)”…", role: .destructive) { confirmingDelete = true }
-            }
-        } header: {
-            Text("Sync Mode")
-        } footer: {
-            if music.hasUnsavedChanges {
-                Text("Edited since it was loaded. Save the changes to keep them in this Sync Mode.")
-            } else if music.syncModes.isEmpty {
-                Text("Set up the tempo and channels below, then save them as a Sync Mode to switch back to later.")
-            } else {
-                Text("Choosing a Sync Mode loads its tempo and channel settings.")
+                .fixedSize()
             }
         }
     }
 
-    private func tempoSection(_ music: MusicMode) -> some View {
-        Section {
+    // MARK: Tempo
+
+    private var tempoSection: some View {
+        Section("Tempo") {
             Toggle("Manual BPM", isOn: Binding(
                 get: { music.isManualBPM },
                 set: { music.config.bpmMode = $0 ? .manual : .auto }
             ))
-
             if music.isManualBPM {
                 let bpm = Binding(get: { music.config.manualBPM }, set: { music.setManualBPM($0) })
-                LabeledContent("BPM") {
-                    HStack {
-                        Slider(value: bpm, in: SyncConfig.bpmRange, step: 1)
-                            .frame(maxWidth: 200)
-                        Text("\(Int(music.config.manualBPM))")
-                            .monospacedDigit()
-                            .frame(minWidth: 32, alignment: .trailing)
-                        Stepper("BPM", value: bpm, in: SyncConfig.bpmRange, step: 1)
-                            .labelsHidden()
-                    }
-                }
                 HStack {
-                    Text("Tap along to set the tempo")
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                    Stepper("\(Int(music.config.manualBPM)) BPM", value: bpm, in: SyncConfig.bpmRange, step: 1)
+                        .monospacedDigit()
                     Button("Tap") { music.tap() }
                         .buttonStyle(.bordered)
                 }
-            } else {
-                Slider(value: Binding(get: { music.sensitivity }, set: { music.sensitivity = $0 }),
-                       in: OnsetDetector.sensitivityRange) {
-                    Text("Beat sensitivity")
-                } minimumValueLabel: {
-                    Text("Fewer")
-                } maximumValueLabel: {
-                    Text("More")
-                }
             }
-
-            LabeledContent(music.isManualBPM ? "Beat" : "Detected") {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(.white.opacity(music.levels.beatFade))
-                        .overlay(Circle().strokeBorder(.secondary.opacity(0.5)))
-                        .frame(width: 14, height: 14)
-                        .accessibilityHidden(true)
-                    Text(music.bpm > 0 ? "\(Int(music.bpm.rounded())) BPM" : "—")
-                        .monospacedDigit()
-                }
-            }
-        } header: {
-            Text("Tempo")
-        } footer: {
-            Text(music.isManualBPM
-                 ? "Manual: the BPM source beats steadily at this tempo, whatever the microphone hears."
-                 : "Auto: beats are bass hits picked out of the microphone. Raise the sensitivity if hits are missed, lower it if every sound counts.")
         }
     }
 
-    private func hearsSection(_ music: MusicMode) -> some View {
+    // MARK: Lights
+
+    private var lightsSection: some View {
         Section {
-            LevelRow(title: "Input", value: music.inputMeter, tint: music.isSilent ? .orange : .green)
-            LevelRow(title: "Low", value: music.levels.low, tint: .red)
-            LevelRow(title: "Mid", value: music.levels.mid, tint: .yellow)
-            LevelRow(title: "High", value: music.levels.high, tint: .cyan)
+            if model.fixtures.isEmpty {
+                Text("No fixtures patched.").foregroundStyle(.secondary)
+            }
+            ForEach(model.fixtures) { fixture in
+                NavigationLink(value: fixture.id) {
+                    HStack {
+                        ColorSwatch(color: swatchColor(fixture), size: 22)
+                        Text(fixture.name)
+                        Spacer()
+                        Text(music.mode(for: fixture).label)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         } header: {
-            Text("What it hears")
+            Text("Lights")
         } footer: {
-            Text("Flash turns a channel fully on for a moment on each beat, or while its band is loud. Fade follows the band's level, or ramps down from each beat to the next.")
+            Text("Choose a light to set it up: Color shift (its own colors, gain and smoothness) or Channels.")
         }
     }
 
-    @ViewBuilder
-    private func statusRow(_ music: MusicMode) -> some View {
-        switch music.status {
-        case .off:
-            Text("Off").foregroundStyle(.secondary)
-        case .starting:
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("Starting the microphone…")
+    // MARK: Tuning
+
+    private var tuningSection: some View {
+        Section {
+            DisclosureGroup("Tuning") {
+                if !music.isManualBPM {
+                    Slider(value: Binding(get: { music.sensitivity }, set: { music.sensitivity = $0 }),
+                           in: OnsetDetector.sensitivityRange) {
+                        Text("Beat sensitivity")
+                    } minimumValueLabel: {
+                        Text("Fewer beats")
+                    } maximumValueLabel: {
+                        Text("More")
+                    }
+                }
+                Slider(value: Binding(get: { music.spikeFilter }, set: { music.spikeFilter = $0 }), in: 0...1) {
+                    Text("Spike filter")
+                } minimumValueLabel: {
+                    Text("Spike filter: off")
+                } maximumValueLabel: {
+                    Text("Strong")
+                }
+                Slider(value: Binding(get: { music.gate }, set: { music.gate = $0 }), in: 0...0.7) {
+                    Text("Noise gate")
+                } minimumValueLabel: {
+                    Text("Gate: quiet")
+                } maximumValueLabel: {
+                    Text("Loud")
+                }
+                LevelRow(title: "Low", value: music.levels.low, tint: .red)
+                LevelRow(title: "Mid", value: music.levels.mid, tint: .yellow)
+                LevelRow(title: "High", value: music.levels.high, tint: .cyan)
             }
-        case .listening:
-            if music.isSilent && !music.isManualBPM {
-                Label("Listening, but it's too quiet to follow", systemImage: "speaker.slash")
-                    .foregroundStyle(.orange)
-            } else {
-                Label("Listening", systemImage: "music.note")
-                    .foregroundStyle(.green)
-            }
-        case .failed(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+        } footer: {
+            Text("Spike filter: raise it if short clicks or bumps still trigger lights; lower it if real hits feel late. Noise gate: with the music off, raise it until the input bar turns orange, so room noise doesn't count.")
         }
     }
 
-    // MARK: - Naming
+    // MARK: Helpers
 
-    private var namingTitle: String {
-        naming == .new ? "Save Sync Mode" : "Rename Sync Mode"
+    private func swatchColor(_ fixture: Fixture) -> Color {
+        if let color = fixture.previewColor { return color }
+        return Color(white: Double(fixture.values.first ?? 0) / 255)
     }
 
     private func commitName() {
-        let music = model.music
         switch naming {
         case .new: music.saveNewMode(named: nameDraft)
         case .rename(let id): music.renameMode(id: id, to: nameDraft)
         case nil: break
         }
         naming = nil
+    }
+}
+
+// MARK: - One fixture
+
+/// Whether a fixture follows the color shift or its own channel settings, and those settings.
+private struct FixtureMusicView: View {
+    @Environment(AppModel.self) private var model
+    let fixtureID: Int
+
+    var body: some View {
+        let music = model.music
+        if let fixture = model.fixture(id: fixtureID) {
+            Form {
+                Section {
+                    Picker("Follows", selection: Binding(
+                        get: { music.mode(for: fixture) },
+                        set: { music.setMode($0, for: fixture) }
+                    )) {
+                        ForEach(FixtureSyncMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                } footer: {
+                    Text(music.mode(for: fixture) == .colorShift
+                         ? "This light jumps to a new color on every peak, with its own colors, gain and smoothness."
+                         : "Each channel follows its own source. Flash turns it fully on for a moment on each beat, or while its band is loud; Fade follows the level.")
+                }
+
+                if music.mode(for: fixture) == .colorShift {
+                    ColorShiftPanel(fixture: fixture)
+                }
+
+                if music.mode(for: fixture) == .channels {
+                    Section("Channels") {
+                        ForEach(fixture.channels.indices, id: \.self) { index in
+                            ChannelSyncRow(fixture: fixture, index: index)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(fixture.name)
+        } else {
+            ContentUnavailableView("Fixture removed", systemImage: "lightbulb.slash")
+        }
     }
 }
 
@@ -305,7 +335,7 @@ private struct ChannelSyncRow: View {
             )) {
                 ForEach(SyncStyle.allCases) { Text($0.label).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
             .fixedSize()
             Picker("Source", selection: Binding(
@@ -326,6 +356,152 @@ private struct ChannelSyncRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(fixture.name) \(channel)")
+    }
+}
+
+/// One light's color-shift settings: colors, gain (with its trigger meter) and smoothness.
+private struct ColorShiftPanel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.self) private var environment
+    let fixture: Fixture
+
+    var body: some View {
+        let music = model.music
+        let settings = music.colorShift(for: fixture)
+        let live = music.colorShifts[fixture.name]
+
+        Section {
+            Picker("Colors", selection: binding(\.order)) {
+                ForEach(ColorOrder.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+
+            if settings.order == .sequence {
+                paletteRow(settings.palette)
+            }
+
+            if !music.isManualBPM {
+                VStack(alignment: .leading, spacing: 6) {
+                    Slider(value: binding(\.gain), in: ColorShiftSettings.gainRange) {
+                        Text("Gain")
+                    } minimumValueLabel: {
+                        Text("Gain").frame(minWidth: 70, alignment: .leading)
+                    } maximumValueLabel: {
+                        Text(String(format: "%.1f×", settings.gain)).monospacedDigit()
+                            .frame(minWidth: 44, alignment: .trailing)
+                    }
+                    TriggerMeter(drive: live?.drive ?? 0)
+                }
+            }
+
+            Slider(value: binding(\.smoothness), in: 0...1) {
+                Text("Smoothness")
+            } minimumValueLabel: {
+                Text("Smoothness").frame(minWidth: 70, alignment: .leading)
+            } maximumValueLabel: {
+                Text("\(Int((settings.smoothness * 100).rounded()))%").monospacedDigit()
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+        } header: {
+            HStack {
+                Text("Color shift")
+                Spacer()
+                ColorSwatch(color: preview(live), size: 16)
+            }
+        } footer: {
+            Text(music.isManualBPM
+                 ? "Each beat switches to the next color. Smoothness 0% keeps a color on until the next beat; 100% turns it off right after the beat."
+                 : "When the bass, times the gain, passes the line, the light switches to the next color. Smoothness 0% keeps a color on until the next peak; 100% turns it off as soon as the peak is over.")
+        }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<ColorShiftSettings, T>) -> Binding<T> {
+        let music = model.music
+        let fixture = fixture
+        return Binding(
+            get: { music.colorShift(for: fixture)[keyPath: keyPath] },
+            set: { value in music.updateColorShift(for: fixture) { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func paletteRow(_ palette: [DMXColor]) -> some View {
+        let music = model.music
+        return HStack(spacing: 10) {
+            ForEach(Array(palette.enumerated()), id: \.offset) { index, color in
+                ColorPicker("Color \(index + 1)", selection: Binding(
+                    get: { Color(dmxRed: color.red, green: color.green, blue: color.blue) },
+                    set: { new in
+                        let c = new.dmxComponents(in: environment)
+                        music.setPaletteColor(DMXColor(red: c.red, green: c.green, blue: c.blue), at: index, for: fixture)
+                    }
+                ), supportsOpacity: false)
+                .labelsHidden()
+                .contextMenu {
+                    Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                        music.removePaletteColor(at: index, for: fixture)
+                    }
+                    .disabled(palette.count <= 1)
+                }
+            }
+            Spacer()
+            Button { music.removePaletteColor(at: palette.count - 1, for: fixture) } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .disabled(palette.count <= 1)
+            .accessibilityLabel("Remove the last color")
+            Button { music.addPaletteColor(for: fixture) } label: {
+                Image(systemName: "plus.circle")
+            }
+            .buttonStyle(.borderless)
+            .disabled(palette.count >= ColorShiftSettings.maxColors)
+            .accessibilityLabel("Add a color")
+        }
+    }
+
+    private func preview(_ shift: ColorShift?) -> Color {
+        guard let shift, let c = shift.color else { return .black }
+        let b = shift.brightness
+        return Color(dmxRed: Int(Double(c.red) * b), green: Int(Double(c.green) * b), blue: Int(Double(c.blue) * b))
+    }
+}
+
+// MARK: - Small pieces
+
+/// Pulses with the beat.
+private struct BeatDot: View {
+    let level: Double
+
+    var body: some View {
+        Circle()
+            .fill(.white.opacity(level))
+            .overlay(Circle().strokeBorder(.secondary.opacity(0.5)))
+            .frame(width: 12, height: 12)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The color shift's scaled bass level, with a mark at the trigger threshold.
+private struct TriggerMeter: View {
+    let drive: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.secondary.opacity(0.2))
+                Capsule()
+                    .fill(drive >= ColorShift.threshold ? Color.accentColor : .secondary)
+                    .frame(width: geo.size.width * min(max(drive, 0), 1))
+                Rectangle()
+                    .fill(.primary)
+                    .frame(width: 2)
+                    .offset(x: geo.size.width * ColorShift.threshold - 1)
+            }
+        }
+        .frame(height: 6)
+        .animation(.linear(duration: 0.05), value: drive)
+        .accessibilityLabel("Bass level against the trigger line")
+        .accessibilityValue("\(Int((drive * 100).rounded())) percent")
     }
 }
 

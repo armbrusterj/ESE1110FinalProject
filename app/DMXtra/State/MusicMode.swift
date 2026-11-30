@@ -49,8 +49,14 @@ final class MusicMode {
         didSet { microphone?.update(settings: pipelineSettings) }
     }
 
+    /// 0…1: how strongly short spikes are smoothed out of the band levels.
+    var spikeFilter = AudioPipeline.Settings().spikeFilter {
+        didSet { microphone?.update(settings: pipelineSettings) }
+    }
+
     private var pipelineSettings: AudioPipeline.Settings {
-        AudioPipeline.Settings(sensitivity: sensitivity, silenceDB: Meter.decibels(fromValue: gate))
+        AudioPipeline.Settings(sensitivity: sensitivity, silenceDB: Meter.decibels(fromValue: gate),
+                               spikeFilter: spikeFilter)
     }
 
     // MARK: Live state
@@ -64,6 +70,8 @@ final class MusicMode {
     /// How loud the microphone is, on the meter scale (0 = -60 dB, 1 = full scale).
     private(set) var inputMeter = 0.0
     private(set) var beatCount = 0
+    /// Each color-shift fixture's show right now (color, brightness, trigger level), by fixture name.
+    private(set) var colorShifts: [String: ColorShift] = [:]
 
     var isOn: Bool { status == .starting || status == .listening }
     var isSilent: Bool { inputMeter < gate }
@@ -100,6 +108,49 @@ final class MusicMode {
 
     func setSync(_ sync: ChannelSync, for fixture: Fixture, channel: String) {
         config.setSync(sync, fixture: fixture.name, channel: channel)
+    }
+
+    func mode(for fixture: Fixture) -> FixtureSyncMode {
+        config.mode(forFixture: fixture.name)
+    }
+
+    func setMode(_ mode: FixtureSyncMode, for fixture: Fixture) {
+        config.setMode(mode, forFixture: fixture.name)
+    }
+
+    // MARK: - Color shift, per fixture
+
+    func colorShift(for fixture: Fixture) -> ColorShiftSettings {
+        config.colorShift(forFixture: fixture.name)
+    }
+
+    /// Edits one fixture's color-shift settings.
+    func updateColorShift(for fixture: Fixture, _ change: (inout ColorShiftSettings) -> Void) {
+        var settings = colorShift(for: fixture)
+        change(&settings)
+        config.setColorShift(settings, forFixture: fixture.name)
+    }
+
+    func addPaletteColor(for fixture: Fixture) {
+        updateColorShift(for: fixture) { s in
+            guard s.palette.count < ColorShiftSettings.maxColors else { return }
+            // Start the new swatch well away from the others' hues.
+            s.palette.append(DMXColor(hue: Double(s.palette.count) * 137.5))
+        }
+    }
+
+    func removePaletteColor(at index: Int, for fixture: Fixture) {
+        updateColorShift(for: fixture) { s in
+            guard s.palette.indices.contains(index), s.palette.count > 1 else { return }
+            s.palette.remove(at: index)
+        }
+    }
+
+    func setPaletteColor(_ color: DMXColor, at index: Int, for fixture: Fixture) {
+        updateColorShift(for: fixture) { s in
+            guard s.palette.indices.contains(index) else { return }
+            s.palette[index] = color
+        }
     }
 
     func setManualBPM(_ bpm: Double) {
@@ -194,6 +245,7 @@ final class MusicMode {
         frame = MusicFrame()
         levels = SourceLevels()
         inputMeter = 0
+        colorShifts = [:]
     }
 
     /// Stops and shows `message`, e.g. when the controller stops answering.
@@ -217,6 +269,7 @@ final class MusicMode {
         frame = next
         levels = engine.levels
         bpm = engine.bpm
+        colorShifts = engine.colorShifts
         if beat { beatCount += 1 }
         let engine = self.engine
         model?.applyMusicLook { engine.values(for: $0) }

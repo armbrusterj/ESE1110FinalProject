@@ -69,16 +69,52 @@ cd simulator && cargo run --release -- --host 0.0.0.0 --port 8080
 Open the **Music** tab and turn on **Listen to the microphone**. Allow microphone access the first
 time; on a Mac, a denied prompt can be changed in System Settings › Privacy & Security › Microphone.
 
-**Tempo.** With **Manual BPM** off, beats are detected in the mic's bass. With it on, a steady
-metronome beats at the BPM you set with the slider, the stepper or **Tap**. Tapping also switches
-to manual.
+The tab has these sections:
+- **Listen:** the microphone switch, its status, the beat and the input level.
+- **Sync Mode:** one menu that loads, saves, renames and deletes Sync Modes.
+- **Tempo**
+- **Lights:** one row per fixture. Choose a light to pick its mode, then set up its channels or
+  its color shift on that light's page.
+- **Tuning** (collapsed): beat sensitivity, the spike filter, the noise gate and the level bars.
+  Raise the **spike filter** if short clicks or bumps still trigger lights; lower it if real hits
+  feel late.
 
-**Channels.** Every channel of every fixture has a sync style and a source:
+**Tempo.** With **Manual BPM** off, beats are detected in the mic's bass. With it on, a steady
+metronome beats at the BPM you set with the stepper or **Tap**. Tapping also switches to manual.
+
+**Each light follows one of two modes:**
+- **Channels:** each of its channels follows its own setting, described below.
+- **Color shift:** a color show with the light's own colors, gain and smoothness.
+
+**Color shift.** Every time the music peaks past the trigger line, the light jumps to a new color.
+Each light has its own settings and trigger, so lights with different gains can react to different
+peaks.
+- **Colors:**
+  - **Palette** plays your colors in order. You can have 1–8; tap a swatch to change it, or use
+    − and + to remove or add one.
+  - **Random** picks a new, fully saturated color each time, at least 60° round the color wheel
+    from the last one.
+- **Trigger:**
+  - With auto BPM, the trigger is the bass level times **Gain** (0.5–3×) crossing the line at
+    70%. The meter under the slider shows it.
+  - It has to fall below 55% before it can trigger again, so one hit is one trigger.
+  - Color changes are at least 200 ms apart; a peak sooner than that keeps the current color.
+  - With manual BPM, every metronome beat is a trigger.
+- **While on:** the color stays at full while the peak lasts.
+- **After the peak, Smoothness decides what happens:**
+  - **0%:** the color stays on until the next peak.
+  - **100%:** it goes dark as soon as the peak ends.
+  - **In between:** it holds for (1 − s) × 1 s, then fades over (1 − s) × 2 s.
+- **Channels:** with an intensity or dimmer channel, the color stays full and the dimmer fades;
+  otherwise the color itself fades. A white channel takes the part of the color that red, green
+  and blue share. Other channels are left alone.
+
+**Channels.** In Channels mode, every channel of the light has a sync style and a source:
 
 | Style | BPM source | Low / Mid / High source |
 |---|---|---|
 | **Off** | Not synced: keeps its fader value | same |
-| **Flash** | 255 for a moment on each beat (150 ms, or half a beat if shorter), else 0 | 255 while the band is at 60% or more, else 0 |
+| **Flash** | 255 for a moment on each beat (150 ms, or half a beat if shorter), else 0 | 255 once the band reaches 60%, until it falls below 45%; else 0 |
 | **Fade** | 255 on the beat, ramping down to 0 by the next beat | follows the band's level, 0–255 |
 
 Until you change a channel, it uses a default based on its name:
@@ -88,8 +124,9 @@ Until you change a channel, it uses a default based on its name:
 - intensity or dimmer: Fade on Low
 - everything else: Off
 
-**Sync Modes.** **Save as New Sync Mode…** stores the BPM mode, the manual BPM and every
-channel's setting under a name. Choosing a Sync Mode from the picker loads it. If you then change
+**Sync Modes.** **Save as New…** stores the BPM mode, the manual BPM, each light's mode, every
+channel's setting and the color-shift settings under a name. Beat sensitivity and the noise gate
+depend on the room, so they aren't saved in Sync Modes. Choosing a Sync Mode from the picker loads it. If you then change
 something, **Save Changes** updates it; Rename and Delete work on the selected mode. Settings are
 stored in `UserDefaults` on the device, and the current settings come back on the next launch.
 Channels are matched by fixture name and channel name, so a Sync Mode still applies after the
@@ -122,11 +159,20 @@ How it works (`DMXtra/Music/`):
    - The gain jumps up with loud sound and falls back over ~4 s, using `ExpFilter`, which follows
      scottlawsonbc/audio-reactive-led-strip (MIT). Quiet passages therefore stay dim instead of
      being turned up.
-   - A band's gain never drops below ¼ of the loudest band's gain, or below the gate. So a nearly
-     empty band can't light up on noise.
-7. `SyncEngine` picks the beat: detected (auto) or from `BeatClock` (manual). It then works out
-   each channel's value from its `ChannelSync` setting, as in the table above. The settings types
-   are in `ChannelSync.swift`.
+   - A band's gain never drops below:
+     - ¼ of the loudest band's gain, so a nearly empty band can't light up on noise;
+     - ¾ of that band's own loudness over the last ~20 s, so a small spike in a quiet passage
+       stays small;
+     - the gate.
+   - **Spike filter:** the level rises with a time constant of 0–80 ms (40 ms at the default 50%),
+     so a sound has to last to reach full. In tests, 10 ms bass clicks peak at 0.51–0.56 while
+     real kicks of the same peak amplitude reach 0.76–0.80. That puts both the Flash line (0.6)
+     and the color-shift line (0.7) between them.
+7. `SyncEngine` picks the beat: detected (auto) or from `BeatClock` (manual). It also steps the
+   `ColorShift` show of each light set to it. For each light it then works out the values by the
+   light's mode: the
+   color-shift values, or each channel's value from its `ChannelSync` setting, as in the table
+   above. The settings types are in `ChannelSync.swift`.
 8. `AppModel.applyMusicLook` updates the screen right away and queues the values as `POST /dmx`
    writes, one per run of consecutive channels. Like the faders, only the newest look is sent, at
    most 20 times a second. After three failed sends in a row, music mode stops with a message.

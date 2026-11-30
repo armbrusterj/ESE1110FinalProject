@@ -251,33 +251,61 @@ struct TempoEstimator {
 /// Turns band amplitudes into steady 0…1 levels.
 ///
 /// Each band is divided by its own gain, which jumps up with loud sound and
-/// falls over ~4 s, so quiet passages stay dim instead of being pumped up. A
-/// band's gain never drops below a quarter of the loudest band's gain, or below
-/// the silence gate, so a band that's nearly empty doesn't light up on noise.
+/// falls over ~4 s. Floors on that gain keep small sounds small:
+/// - a quarter of the loudest band's gain, so a nearly empty band doesn't light up;
+/// - three quarters of the band's own loudness over the last ~20 s, so a small
+///   spike in a quiet passage isn't pumped up to full;
+/// - the silence gate.
+///
+/// The result rises with a short time constant (the spike filter), so a level
+/// only reaches full when the sound lasts: a one-hop click barely registers,
+/// a kick drum gets most of the way.
 struct LevelNormalizer {
     static let gainRiseTime: TimeInterval = 0.02
     static let gainFallTime: TimeInterval = 4
     static let levelFallTime: TimeInterval = 0.12
     static let crossBandFloor = 0.25
+    static let songRiseTime: TimeInterval = 1
+    static let songFallTime: TimeInterval = 20
+    static let songFloor = 0.75
+    /// Level rise time at 100% spike filter.
+    static let maxRiseTime: TimeInterval = 0.08
 
+    private let interval: TimeInterval
     private var gains: [ExpFilter]
+    private var songs: [ExpFilter]
     private var smoothed: [ExpFilter]
 
-    init(interval: TimeInterval) {
+    /// `spikeFilter` 0…1: 0 = levels jump at once, 1 = they rise over ~80 ms.
+    init(interval: TimeInterval, spikeFilter: Double = 0.5) {
+        self.interval = interval
         let gain = ExpFilter(riseTime: Self.gainRiseTime, decayTime: Self.gainFallTime, interval: interval)
-        let level = ExpFilter(riseTime: 0, decayTime: Self.levelFallTime, interval: interval)
         gains = Array(repeating: gain, count: 3)
-        smoothed = Array(repeating: level, count: 3)
+        let song = ExpFilter(riseTime: Self.songRiseTime, decayTime: Self.songFallTime, interval: interval)
+        songs = Array(repeating: song, count: 3)
+        smoothed = []
+        setSpikeFilter(spikeFilter)
+    }
+
+    mutating func setSpikeFilter(_ amount: Double) {
+        let riseTime = min(max(amount, 0), 1) * Self.maxRiseTime
+        smoothed = (0..<3).map { i in
+            ExpFilter(value: smoothed.indices.contains(i) ? smoothed[i].value : 0,
+                      riseTime: riseTime, decayTime: Self.levelFallTime, interval: interval)
+        }
     }
 
     /// Returns (bass, mid, high), each 0…1. `floor` is the amplitude at the silence gate.
     mutating func update(_ bands: AudioBands, silent: Bool, floor: Double) -> (Double, Double, Double) {
         let input = silent ? [0.0, 0.0, 0.0] : [bands.bass, bands.mid, bands.high]
-        for i in 0..<3 { gains[i].update(input[i]) }
+        for i in 0..<3 {
+            gains[i].update(input[i])
+            songs[i].update(input[i])
+        }
         let loudest = gains.map(\.value).max() ?? 0
         var out = [0.0, 0.0, 0.0]
         for i in 0..<3 {
-            let gain = max(gains[i].value, Self.crossBandFloor * loudest, floor, 1e-9)
+            let gain = max(gains[i].value, Self.crossBandFloor * loudest, Self.songFloor * songs[i].value, floor, 1e-9)
             out[i] = smoothed[i].update(min(input[i] / gain, 1))
         }
         return (out[0], out[1], out[2])
@@ -299,10 +327,17 @@ struct AudioPipeline {
         var sensitivity = OnsetDetector.defaultSensitivity
         /// Windows quieter than this count as silence: no beats, dark levels.
         var silenceDB = -48.0
+        /// 0…1: how strongly short spikes are smoothed out of the levels.
+        var spikeFilter = 0.5
     }
 
     var settings: Settings {
-        didSet { onsets.sensitivity = settings.sensitivity }
+        didSet {
+            onsets.sensitivity = settings.sensitivity
+            if settings.spikeFilter != oldValue.spikeFilter {
+                levels.setSpikeFilter(settings.spikeFilter)
+            }
+        }
     }
     let sampleRate: Double
     var hopInterval: TimeInterval { Double(Self.hopSize) / sampleRate }
@@ -321,7 +356,7 @@ struct AudioPipeline {
         onsets = OnsetDetector(sensitivity: settings.sensitivity)
         let interval = Double(Self.hopSize) / sampleRate
         tempo = TempoEstimator(frameRate: 1 / interval)
-        levels = LevelNormalizer(interval: interval)
+        levels = LevelNormalizer(interval: interval, spikeFilter: settings.spikeFilter)
     }
 
     /// One hop. `window` holds the newest `fftSize` samples.
