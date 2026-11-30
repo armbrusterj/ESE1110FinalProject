@@ -35,18 +35,41 @@ impl SimApp {
 /// Inner width of a light or fixture card.
 const CARD_WIDTH: f32 = 190.0;
 
-/// The colour a light would actually emit for its channel values.
-fn light_color(ty: &FixtureType, v: &[u8]) -> Color32 {
+/// The colour a light would actually emit for its channel values at `t` seconds,
+/// and whether that changes over time (strobe, color modes).
+fn light_color(ty: &FixtureType, v: &[u8], t: f64) -> (Color32, bool) {
     let ch = |i: usize| v.get(i).copied().unwrap_or(0) as f32;
+    let mut animated = false;
     let (r, g, b) = match ty.key {
         "dimmer" => {
             let k = ch(0) / 255.0;
             (255.0 * k, 214.0 * k, 170.0 * k) // warm white
         }
         "rgbw" => (ch(0) + ch(3), ch(1) + ch(3) * 0.95, ch(2) + ch(3) * 0.85),
+        "par7" => {
+            let (rgb, moving) = crate::par::output(v, t);
+            animated = moving;
+            rgb
+        }
         _ => (ch(0), ch(1), ch(2)),
     };
-    Color32::from_rgb(r.min(255.0) as u8, g.min(255.0) as u8, b.min(255.0) as u8)
+    (Color32::from_rgb(r.min(255.0) as u8, g.min(255.0) as u8, b.min(255.0) as u8), animated)
+}
+
+/// A line under a par's bulb saying what its mode and strobe channels are doing.
+fn par_summary(v: &[u8]) -> String {
+    use crate::par::*;
+    let ch = |i: usize| v.get(i).copied().unwrap_or(0);
+    let mode = Mode::from_value(ch(5));
+    let mut text = match mode {
+        Mode::Fixed => format!("{} {}", mode.label(), fixed_color_index(ch(6)) + 1),
+        m if m.is_animated() => format!("{}, speed {}", m.label(), ch(6)),
+        m => m.label().to_string(),
+    };
+    if let Some(rate) = strobe_rate(ch(4)) {
+        text += &format!(" · strobe {rate:.0}/s");
+    }
+    text
 }
 
 fn channel_color(name: &str) -> Color32 {
@@ -244,7 +267,14 @@ fn light_card(ui: &mut egui::Ui, sim: &mut Sim, i: usize) -> bool {
                     }
                 });
             });
-            ui.vertical_centered(|ui| draw_bulb(ui, light_color(ty, &values), 120.0));
+            let (color, animated) = light_color(ty, &values, ui.input(|i| i.time));
+            if animated {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+            ui.vertical_centered(|ui| draw_bulb(ui, color, 120.0));
+            if ty.key == "par7" {
+                ui.vertical_centered(|ui| ui.label(RichText::new(par_summary(&values)).small()));
+            }
             ui.horizontal(|ui| {
                 ui.label(format!("{} @", ty.label));
                 let max = UNIVERSE_SIZE - count + 1;

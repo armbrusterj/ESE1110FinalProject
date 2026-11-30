@@ -4,7 +4,7 @@ Firmware `0.2.0`. The controller runs on port 80 over plain HTTP. All bodies are
 
 ## Model
 
-- **Universe**: 512 DMX channels, numbered 1–512, each holding a value from 0 to 255. The universe is the only place values are stored.
+- **Universe**: 512 DMX channels, numbered 1–512, each holding a value from 0 to 255. The universe is the only place values are stored. The controller sends it out of its DMX port continuously, so a change goes out to the fixtures within a frame (about 25 ms).
 - **Fixture**: a patched device with an `id`, a `name`, a `type`, and a start `address`. A fixture uses `channelCount` consecutive channels starting at `address`. A fixture's `values` are a view of those channels in the universe, so writing to the universe through `/dmx` changes fixture values too, and the reverse.
 - **Fixture type**: decides how many channels a fixture uses and what each one is called. The list of types comes from the server (`GET /fixture-types`). Clients should not hard-code it.
 - The patch is held in RAM. On reboot it goes back to the defaults: two RGB fixtures, "Wash 1" at address 1 and "Wash 2" at address 4. All channels start at 0.
@@ -37,9 +37,20 @@ Returns information about the controller.
 [
   {"type":"dimmer","label":"Dimmer","channelCount":1,"channels":["intensity"]},
   {"type":"rgb","label":"RGB","channelCount":3,"channels":["red","green","blue"]},
-  {"type":"rgbw","label":"RGBW","channelCount":4,"channels":["red","green","blue","white"]}
+  {"type":"rgbw","label":"RGBW","channelCount":4,"channels":["red","green","blue","white"]},
+  {"type":"par7","label":"RGB Par (7 ch)","channelCount":7,"channels":["dimmer","red","green","blue","strobe","mode","speed"]}
 ]
 ```
+
+The `par7` channels:
+
+| Channel | Name | Values |
+|---|---|---|
+| 1 | `dimmer` | 0–255: overall brightness |
+| 2–4 | `red`, `green`, `blue` | 0–255: each color's level |
+| 5 | `strobe` | 0–7: no strobe. 8–255: strobe, faster as the value rises |
+| 6 | `mode` | 0–10: RGB (channels 1–5 control the light). 11–60: fixed color. 61–110: gradient. 111–160: pulse. 161–210: jump |
+| 7 | `speed` | In fixed-color mode, picks one of 7 colors. In gradient, pulse and jump modes, sets the speed |
 
 ### `GET /fixtures`
 Returns all fixtures, sorted by address.

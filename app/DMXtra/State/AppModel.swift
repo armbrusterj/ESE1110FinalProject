@@ -257,6 +257,13 @@ final class AppModel {
         changes[rgb.red] = red
         changes[rgb.green] = green
         changes[rgb.blue] = blue
+        // Picking a color should show it: switch a par out of its built-in
+        // programs, and bring a closed dimmer up.
+        for (i, v) in f.directColorValues { changes[i] = v }
+        if let d = f.dimmerChannelIndex, f.values.indices.contains(d), f.values[d] == 0,
+           red + green + blue > 0 {
+            changes[d] = 255
+        }
         apply(changes, fixtureID: fixtureID)
     }
 

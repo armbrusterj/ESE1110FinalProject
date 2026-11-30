@@ -2,6 +2,7 @@
 #include <ArduinoJson.h>
 #include <WiFiS3.h>
 
+#include "dmx_output.h"
 #include "secrets.h"  // copy include/secrets.example.h -> include/secrets.h
 
 // 1 = print every command sent to the WiFi chip and its raw reply, for
@@ -17,7 +18,7 @@ constexpr const char* FIRMWARE_VERSION = "0.2.0";
 // ---------------------------------------------------------------------------
 // DMX universe: 512 one-byte channels. This is the single source of truth.
 // Fixtures are just named views onto ranges of it, and outputs read from it.
-// When the DMX hardware arrives, the universe gets streamed out over RS-485.
+// The universe is streamed out of the DMX shield continuously (dmx_output.cpp).
 // ---------------------------------------------------------------------------
 constexpr uint16_t DMX_UNIVERSE_SIZE = 512;
 uint8_t universe[DMX_UNIVERSE_SIZE] = {0};  // index 0 == DMX channel 1
@@ -46,24 +47,30 @@ void renderOutputs() {
       analogWrite(rx.pins[i], universe[rx.address - 1 + i]);
     }
   }
-  // TODO(DMX hardware): send `universe` over the DMX line here.
+  dmx_output::markDirty();  // the DMX line gets the new values on the next loop
 }
 
 // ---------------------------------------------------------------------------
 // Patch: the controller's list of fixtures (id, name, type, start address).
 // Held in RAM, so it resets to the defaults on reboot.
 // ---------------------------------------------------------------------------
+constexpr uint8_t MAX_TYPE_CHANNELS = 7;
+
 struct FixtureType {
   const char* key;
   const char* label;
   uint8_t channelCount;
-  const char* channels[4];
+  const char* channels[MAX_TYPE_CHANNELS];
 };
 
 const FixtureType FIXTURE_TYPES[] = {
     {"dimmer", "Dimmer", 1, {"intensity"}},
     {"rgb", "RGB", 3, {"red", "green", "blue"}},
     {"rgbw", "RGBW", 4, {"red", "green", "blue", "white"}},
+    // 7-channel RGB par. strobe: 0-7 off, 8-255 slow to fast.
+    // mode: 0-10 RGB (channels 1-5), 11-60 fixed color, 61-110 gradient,
+    // 111-160 pulse, 161-210 jump. speed: the color or speed for modes 11-210.
+    {"par7", "RGB Par (7 ch)", 7, {"dimmer", "red", "green", "blue", "strobe", "mode", "speed"}},
 };
 constexpr int NUM_FIXTURE_TYPES = sizeof(FIXTURE_TYPES) / sizeof(FIXTURE_TYPES[0]);
 
@@ -235,7 +242,7 @@ void connectWiFi() {
 
   if (WiFi.status() == WL_NO_MODULE) {
     Serial.println("ERROR: WiFi module not found");
-    while (true) delay(1000);
+    while (true) dmx_output::delayWithOutput(universe, 1000);
   }
 
   if (!infoPrinted) printWiFiModuleInfo();
@@ -262,12 +269,12 @@ void connectWiFi() {
       Serial.println(")");
       scanAndReport();
       Serial.println("  retrying in 5s...");
-      delay(5000);
+      dmx_output::delayWithOutput(universe, 5000);
     }
   }
 
   // DHCP can take a moment after association before the IP is valid.
-  while (WiFi.localIP() == IPAddress(0, 0, 0, 0)) delay(100);
+  while (WiFi.localIP() == IPAddress(0, 0, 0, 0)) dmx_output::delayWithOutput(universe, 100);
 
   Serial.print("Connected! Server at http://");
   Serial.println(WiFi.localIP());
@@ -529,7 +536,7 @@ void handleUpdateFixture(WiFiClient& client, Fixture& f, const String& body) {
   }
   if (newAddress >= 0 && newAddress != f.address) {
     // The fixture's current look moves with it; old channels go dark.
-    uint8_t current[4];
+    uint8_t current[MAX_TYPE_CHANNELS];
     for (int i = 0; i < t.channelCount; i++) {
       current[i] = universe[f.address - 1 + i];
       universe[f.address - 1 + i] = 0;
@@ -746,7 +753,10 @@ void setup() {
   for (const RgbReceiver& rx : receivers) {
     for (uint8_t pin : rx.pins) pinMode(pin, OUTPUT);
   }
+  dmx_output::begin();
   renderOutputs();  // start dark
+  dmx_output::update(universe);
+  Serial.println("DMX output on D1 (shield), DE on D2");
 
   loadDefaultPatch();
 
@@ -759,6 +769,8 @@ void setup() {
 }
 
 void loop() {
+  dmx_output::update(universe);
+
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("WiFi lost, reconnecting...");
     connectWiFi();

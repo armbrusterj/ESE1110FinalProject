@@ -189,13 +189,23 @@ struct SyncEngine {
     /// Every channel of `fixture` for this frame (nil = leave alone), by the
     /// fixture's mode: its own channel settings, or the color shift.
     func values(for fixture: Fixture) -> [Int?] {
-        switch config.mode(forFixture: fixture.name) {
+        var values: [Int?] = switch config.mode(forFixture: fixture.name) {
         case .channels:
             fixture.channels.map { value(for: config.sync(fixture: fixture.name, channel: $0)) }
         case .colorShift:
             // Dark until its show has heard the music.
             (colorShifts[fixture.name] ?? ColorShift(seed: 1)).values(for: fixture.channels)
         }
+        // When the music drives red/green/blue, keep e.g. a par's mode channel on
+        // RGB. (With its colors all Off, a par can keep running its own program
+        // while, say, its dimmer follows the bass.)
+        if let rgb = fixture.rgbChannelIndices,
+           [rgb.red, rgb.green, rgb.blue].contains(where: { values.indices.contains($0) && values[$0] != nil }) {
+            for (i, v) in fixture.directColorValues where values.indices.contains(i) && values[i] == nil {
+                values[i] = v
+            }
+        }
+        return values
     }
 }
 
