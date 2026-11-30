@@ -44,8 +44,8 @@ so each card in the window behaves the same whichever way it was created. Lights
 window with **Also patch it on the controller** unticked are the exception: they have no fixture,
 keep the address you give them, and don't appear in `GET /fixtures`.
 
-This differs from the board, where the two test LEDs are wired to fixed addresses (1–3 and 4–6) and
-stay there even if their fixtures move.
+This differs from real DMX fixtures on the board's output, which have their start address set on
+the fixture itself and stay there even if their patched fixture moves.
 
 It starts in the same state as the board: fixtures "Wash 1" (address 1) and "Wash 2" (address 4),
 each with an RGB light.

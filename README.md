@@ -49,8 +49,8 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
   (`/dmx`), and `/blackout`. Errors come back as `{"error": "..."}` with clear status codes (400,
   404, 405, 409 overlap, 413 body too large, 507 patch full). Full reference:
   [`embedded/API.md`](embedded/API.md).
-- **Two RGB test LEDs** on PWM pins act as DMX receivers with fixed addresses (channels 1–3 and
-  4–6), like DIP switches on real fixtures.
+- **DMX output** through an RS-485 shield on the hardware UART (D0 RX, D1 TX, D2 driver enable).
+  The full 512-channel universe is sent continuously at 250 kbaud, and right away after any change.
 - Boots with a default patch: "Wash 1" at address 1 and "Wash 2" at address 4. The patch resets on
   reboot.
 

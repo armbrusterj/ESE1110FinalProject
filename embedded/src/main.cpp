@@ -9,38 +9,63 @@ constexpr const char* FIRMWARE_VERSION = "0.2.0";
 
 // ---------------------------------------------------------------------------
 // DMX universe: 512 one-byte channels. This is the single source of truth.
-// Fixtures are just named views onto ranges of it, and outputs read from it.
-// When the DMX hardware arrives, the universe gets streamed out over RS-485.
+// Fixtures are just named views onto ranges of it, and the DMX output streams
+// it to the fixtures over RS-485.
 // ---------------------------------------------------------------------------
 constexpr uint16_t DMX_UNIVERSE_SIZE = 512;
 uint8_t universe[DMX_UNIVERSE_SIZE] = {0};  // index 0 == DMX channel 1
 
 // ---------------------------------------------------------------------------
-// Outputs: simulated DMX receivers.
-// The physical test LEDs behave like real DMX fixtures with a hard-set start
-// address (like DIP switches): they read their channels from the universe and
-// know nothing about the patch. If you patch a fixture at a different address,
-// these LEDs won't respond, just like real hardware wouldn't.
-// PWM-capable pins on the UNO R4 WiFi: 3, 5, 6, 9, 10, 11
+// DMX output via the RS-485 shield on the hardware UART (Serial1: D0 RX, D1 TX).
+// USB serial is a separate port on the UNO R4, so logging is unaffected.
+//
+// A DMX packet is: BREAK (line low >= 88 us), MARK AFTER BREAK (high >= 8 us),
+// start code 0, then one byte per channel at 250 kbaud, 8N2. The UART can't
+// send a break itself, so the TX pin is switched to a plain GPIO for the
+// break and handed back to the UART afterward.
+//
+// The full universe is resent continuously (about 23 ms per packet), because
+// fixtures expect a steady stream and may black out if it stops.
 // ---------------------------------------------------------------------------
-struct RgbReceiver {
-  uint16_t address;  // 1-based DMX start address
-  uint8_t pins[3];   // R, G, B
-};
+constexpr uint8_t DMX_RX_PIN = 0;  // shield RO (unused: we only transmit)
+constexpr uint8_t DMX_TX_PIN = 1;  // shield DI
+constexpr uint8_t DMX_DE_PIN = 2;  // shield DE: HIGH = transmit
+constexpr uint32_t DMX_BAUD = 250000;
+constexpr unsigned DMX_BREAK_US = 120;
+constexpr unsigned DMX_MAB_US = 12;
+constexpr unsigned long DMX_PACKET_INTERVAL_MS = 25;
 
-const RgbReceiver receivers[] = {
-    {1, {9, 10, 11}},  // test LED 1 listens on channels 1-3
-    {4, {3, 5, 6}},    // test LED 2 listens on channels 4-6
-};
+#define dmxSerial Serial1
+const bsp_io_port_pin_t dmxTxPort = g_pin_cfg[DMX_TX_PIN].pin;
+uint32_t dmxTxUartCfg;  // the TX pin's UART pin-function setting, saved in beginDmx()
+unsigned long lastDmxPacket = 0;
 
-void renderOutputs() {
-  for (const RgbReceiver& rx : receivers) {
-    for (int i = 0; i < 3; i++) {
-      analogWrite(rx.pins[i], universe[rx.address - 1 + i]);
-    }
-  }
-  // TODO(DMX hardware): send `universe` over the DMX line here.
+void beginDmx() {
+  pinMode(DMX_DE_PIN, OUTPUT);
+  digitalWrite(DMX_DE_PIN, HIGH);  // driver always on: this board only sends
+  dmxSerial.begin(DMX_BAUD, SERIAL_8N2);
+  dmxTxUartCfg = R_PFS->PORT[dmxTxPort >> 8].PIN[dmxTxPort & 0xFF].PmnPFS;
 }
+
+void sendDmxPacket() {
+  dmxSerial.flush();  // let the previous packet's last byte finish shifting out
+
+  // Break and mark-after-break, with the TX pin as a GPIO.
+  R_IOPORT_PinCfg(&g_ioport_ctrl, dmxTxPort,
+                  IOPORT_CFG_PORT_DIRECTION_OUTPUT | IOPORT_CFG_PORT_OUTPUT_LOW);
+  delayMicroseconds(DMX_BREAK_US);
+  R_IOPORT_PinWrite(&g_ioport_ctrl, dmxTxPort, BSP_IO_LEVEL_HIGH);
+  delayMicroseconds(DMX_MAB_US);
+  R_IOPORT_PinCfg(&g_ioport_ctrl, dmxTxPort, dmxTxUartCfg);  // back to the UART
+
+  dmxSerial.write((uint8_t)0);  // start code: dimmer/level data
+  dmxSerial.write(universe, DMX_UNIVERSE_SIZE);
+  lastDmxPacket = millis();
+}
+
+// Called after the universe changes so the new values go out right away
+// instead of waiting for the next periodic refresh.
+void renderOutputs() { sendDmxPacket(); }
 
 // ---------------------------------------------------------------------------
 // Patch: the controller's list of fixtures (id, name, type, start address).
@@ -658,10 +683,8 @@ void setup() {
   unsigned long start = millis();
   while (!Serial && millis() - start < 3000) {}
 
-  for (const RgbReceiver& rx : receivers) {
-    for (uint8_t pin : rx.pins) pinMode(pin, OUTPUT);
-  }
-  renderOutputs();  // start dark
+  beginDmx();
+  sendDmxPacket();  // start dark
 
   loadDefaultPatch();
 
@@ -670,6 +693,8 @@ void setup() {
 }
 
 void loop() {
+  if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) sendDmxPacket();
+
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("WiFi lost, reconnecting...");
     connectWiFi();

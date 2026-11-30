@@ -49,7 +49,7 @@ impl Fixture {
 }
 
 /// A simulated light on the DMX line. It reads its channels from the universe at
-/// its start address, like the RgbReceiver test LEDs.
+/// its start address, like a real fixture on the DMX line.
 ///
 /// Every patched fixture has exactly one light linked to it, however the fixture was
 /// created (at boot, from the window, or over HTTP): the light follows the fixture's
@@ -92,8 +92,8 @@ impl Sim {
             lights: Vec::new(),
             log: VecDeque::new(),
         };
-        // The default patch. Their lights stand in for the two test LEDs wired to the
-        // board, on channels 1-3 and 4-6.
+        // The default patch, the same as the board's: two RGB fixtures on channels
+        // 1-3 and 4-6.
         let rgb = find_type("rgb").unwrap();
         sim.add_fixture("Wash 1", rgb, 1);
         sim.add_fixture("Wash 2", rgb, 4);
