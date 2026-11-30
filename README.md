@@ -64,7 +64,18 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
   controller's own message.
 - **Universe**: all 512 channels in a grid, colored by fixture, with a legend. Tap a channel to set
   its value directly.
-- **Blackout** button on every screen.
+- **Music**: listens to the device's microphone (the Mac's built-in mic, or the iPhone's) and makes
+  fixture channels follow the music. An FFT splits each ~43 ms of audio into low, mid and high
+  bands.
+  - **Tempo:** comes from bass hits (auto), or from a manual BPM you set with a slider or tap
+    tempo.
+  - **Channels:** each one is **Off**, **Flash** (on/off) or **Fade** (analog), following the
+    **BPM**, **Low**, **Mid** or **High** source.
+  - **Sync Modes:** save these settings under a name and switch between them.
+  - **Privacy:** audio is analyzed on the device and never recorded.
+  - **Controller:** it sends at most 20 updates a second as `POST /dmx`, so it works with the
+    board or the simulator and needs no firmware changes.
+- **Blackout** button on every screen. It also turns music mode off.
 - **Controller**: enter the board's address (IP or hostname, optional port). It's saved and
   reconnected on launch. Shows the controller's name, firmware version, universe size and fixture
   count.

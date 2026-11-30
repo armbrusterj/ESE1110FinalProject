@@ -20,3 +20,5 @@ DerivedData/
 .build/
 # The app's Xcode project is generated from app/project.yml by XcodeGen.
 app/DMXtra.xcodeproj/
+# Each developer's Apple team ID (see app/Signing.xcconfig).
+app/Signing.local.xcconfig

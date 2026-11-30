@@ -1,0 +1,8 @@
+// Signing for iPhone builds. Each developer's Apple team stays on their own
+// machine: create Signing.local.xcconfig next to this file (it's gitignored)
+// containing one line with your team ID from Xcode > Settings > Accounts:
+//
+//   DEVELOPMENT_TEAM[sdk=iphoneos*] = XXXXXXXXXX
+//
+// Then run `xcodegen generate`. Without it, Mac and simulator builds still work.
+#include? "Signing.local.xcconfig"

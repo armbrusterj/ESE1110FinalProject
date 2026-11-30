@@ -32,6 +32,8 @@ final class AppModel {
     private(set) var universe: [Int] = Array(repeating: 0, count: PatchMath.defaultUniverseSize)
     /// The last error from a fixture/channel update, for the UI to show.
     var lastError: ControllerError?
+    /// Microphone-driven light show. While it's on it owns every fixture's values.
+    let music: MusicMode
 
     var info: ControllerInfo? {
         if case .connected(let info) = connection { return info }
@@ -54,10 +56,17 @@ final class AppModel {
     @ObservationIgnored private var lastEdit: [Int: TimeInterval] = [:]
     /// Bumped on every connect, so stale responses from an old address are dropped.
     @ObservationIgnored private var generation = 0
+    /// Music mode's channel writes: newest look wins, at most 20 per second.
+    @ObservationIgnored private lazy var musicThrottle = FixtureUpdateThrottle { [weak self] _, values in
+        await self?.sendMusicValues(values)
+    }
+    @ObservationIgnored private var musicSendFailures = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.addressText = defaults.string(forKey: Self.addressDefaultsKey) ?? ""
+        self.music = MusicMode(defaults: defaults)
+        music.model = self
     }
 
     // MARK: - Connection
@@ -71,6 +80,7 @@ final class AppModel {
     /// Save `text` as the controller address and connect to it.
     func connect(to text: String) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        music.stop()
         addressText = text
         defaults.set(text, forKey: Self.addressDefaultsKey)
         generation += 1
@@ -201,6 +211,7 @@ final class AppModel {
     private var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     func isHeld(_ fixtureID: Int) -> Bool {
+        if music.isOn { return true }  // the light show's values are newer than any poll
         if activeEdits.contains(fixtureID) { return true }
         if throttle.isBusy(fixtureID: fixtureID) { return true }
         if let t = lastEdit[fixtureID], uptime - t < Self.pollHoldAfterEdit { return true }
@@ -355,6 +366,8 @@ final class AppModel {
     /// `POST /blackout`, then re-read everything.
     func blackout() async {
         guard let client else { return }
+        music.stop()
+        musicThrottle.discardAllPending()
         throttle.discardAllPending()
         activeEdits.removeAll()
         lastEdit.removeAll()
@@ -364,6 +377,53 @@ final class AppModel {
             await refreshUniverse()
         } catch {
             lastError = ControllerError.from(error)
+        }
+    }
+
+    // MARK: - Music mode
+
+    /// Shows music mode's values on every fixture right away, then queues them
+    /// for the controller as raw channel writes (`POST /dmx`), one request per
+    /// run of consecutive channels. `look` gives a fixture's channel values;
+    /// nil entries are left alone.
+    func applyMusicLook(_ look: (Fixture) -> [Int?]) {
+        guard connection.isConnected, !fixtures.isEmpty else { return }
+        var nextFixtures = fixtures
+        var nextUniverse = universe
+        var outgoing = [Int?](repeating: nil, count: universe.count)
+        for (index, fixture) in fixtures.enumerated() {
+            let channelValues = look(fixture)
+            guard channelValues.count == fixture.channelCount else { continue }
+            for (ch, value) in channelValues.enumerated() {
+                guard let value, fixture.values.indices.contains(ch) else { continue }
+                nextFixtures[index].values[ch] = value
+                let u = fixture.address - 1 + ch
+                if nextUniverse.indices.contains(u) {
+                    nextUniverse[u] = value
+                    outgoing[u] = value
+                }
+            }
+        }
+        fixtures = nextFixtures
+        universe = nextUniverse
+        guard outgoing.contains(where: { $0 != nil }) else { return }
+        musicThrottle.submit(fixtureID: 0, values: outgoing)
+    }
+
+    private func sendMusicValues(_ values: [Int?]) async {
+        guard let client, music.isOn else { return }
+        do {
+            for range in DmxRange.runs(from: values) {
+                try await client.setDmx(range)
+            }
+            musicSendFailures = 0
+        } catch {
+            // One slow reply over WiFi is fine; three in a row means the board is gone.
+            musicSendFailures += 1
+            if musicSendFailures >= 3 {
+                musicSendFailures = 0
+                music.fail("Stopped because the controller isn't answering: \(ControllerError.from(error).localizedDescription)")
+            }
         }
     }
 
