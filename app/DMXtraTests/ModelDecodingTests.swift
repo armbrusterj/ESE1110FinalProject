@@ -10,8 +10,55 @@ struct ModelDecodingTests {
 
     @Test func controllerInfo() throws {
         let info = try decode(ControllerInfo.self,
+            #"{"name":"DMXtra","firmware":"0.3.0","universeSize":512,"maxFixtures":32,"fixtureCount":2,"mode":"manual"}"#)
+        #expect(info == ControllerInfo(name: "DMXtra", firmware: "0.3.0", universeSize: 512, maxFixtures: 32,
+                                       fixtureCount: 2, mode: .manual))
+        // Firmware before 0.3.0 has no mode.
+        let old = try decode(ControllerInfo.self,
             #"{"name":"DMXtra","firmware":"0.2.0","universeSize":512,"maxFixtures":32,"fixtureCount":2}"#)
-        #expect(info == ControllerInfo(name: "DMXtra", firmware: "0.2.0", universeSize: 512, maxFixtures: 32, fixtureCount: 2))
+        #expect(old.mode == nil)
+    }
+
+    @Test func modeState() throws {
+        let state = try decode(ModeState.self, """
+        {"mode":"gradient","colors":[[255,0,0],[0,255,0],[0,0,255]],"spread":false,
+         "fadeMs":2000,"sensitivity":50,"decayMs":300,"audio":{"level":0,"beats":0}}
+        """)
+        #expect(state.mode == .gradient)
+        #expect(state.colors == [RGBColor(red: 255, green: 0, blue: 0), RGBColor(red: 0, green: 255, blue: 0),
+                                 RGBColor(red: 0, green: 0, blue: 255)])
+        #expect(state.fadeMs == 2000 && state.decayMs == 300 && state.sensitivity == 50 && !state.spread)
+        #expect(state.audio == ModeState.AudioStatus(level: 0, beats: 0))
+    }
+
+    @Test func modeUpdateSendsOnlyItsFieldsAndColorsAsArrays() throws {
+        let data = try JSONEncoder().encode(ModeUpdate(mode: .beat, colors: [RGBColor(red: 1, green: 2, blue: 3)]))
+        let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(obj.keys.sorted() == ["colors", "mode"])
+        #expect(obj["mode"] as? String == "beat")
+        #expect(obj["colors"] as? [[Int]] == [[1, 2, 3]])
+    }
+
+    @Test func modeUpdatesMergeAndApply() throws {
+        let merged = ModeUpdate(mode: .beat, fadeMs: 500).merged(with: ModeUpdate(fadeMs: 900, decayMs: 100))
+        #expect(merged == ModeUpdate(mode: .beat, fadeMs: 900, decayMs: 100))
+
+        let state = ModeState(mode: .manual, colors: [RGBColor(red: 9, green: 9, blue: 9)], spread: false,
+                              fadeMs: 2000, sensitivity: 50, decayMs: 300,
+                              audio: .init(level: 0, beats: 4))
+        let next = state.applying(merged)
+        #expect(next.mode == .beat && next.fadeMs == 900 && next.decayMs == 100)
+        #expect(next.colors == state.colors && next.sensitivity == 50 && next.audio.beats == 4)
+    }
+
+    @Test func fadeSliderScaleRoundTrips() {
+        #expect(FadeScale.ms(position: 0) == 100)
+        #expect(FadeScale.ms(position: 1) == 60_000)
+        for ms in [100, 500, 2000, 9900, 30_000] {
+            #expect(FadeScale.ms(position: FadeScale.position(ms: ms)) == ms)
+        }
+        #expect(FadeScale.label(ms: 2500) == "2.5 s")
+        #expect(FadeScale.label(ms: 30_000) == "30 s")
     }
 
     @Test func fixtureTypes() throws {
@@ -26,6 +73,15 @@ struct ModelDecodingTests {
         #expect(types[2].label == "RGBW")
         #expect(types[2].channels == ["red", "green", "blue", "white"])
         #expect(types[0].id == "dimmer")
+    }
+
+    /// Older firmware put the channel count in the label; it must not show twice.
+    @Test func channelCountShowsOnceInPicker() {
+        let old = FixtureType(type: "par7", label: "RGB Par (7 ch)", channelCount: 7, channels: [])
+        let new = FixtureType(type: "par7", label: "RGB Par", channelCount: 7, channels: [])
+        #expect(old.displayLabel == "RGB Par")
+        #expect(old.pickerLabel == "RGB Par · 7 ch")
+        #expect(new.pickerLabel == "RGB Par · 7 ch")
     }
 
     @Test func fixtures() throws {

@@ -18,10 +18,9 @@ app/
 │   ├── DMXtra-macOS.entitlements
 │   ├── Assets.xcassets/     App icon (iOS 1024 master + macOS sizes)
 │   ├── Model/               Codable models, patch maths, update throttle
-│   ├── Music/               Microphone capture, FFT bands, beat detection, light show
 │   ├── Networking/          ControllerClient actor, errors, address parsing
-│   ├── State/               AppModel (app state, polling, hold-back while editing), MusicMode
-│   └── Views/               Fixtures, fixture control, patch editing, universe, music, controller
+│   ├── State/               AppModel (app state, polling, hold-back while editing, light mode)
+│   └── Views/               Fixtures, fixture control, patch editing, universe, mode, controller
 └── DMXtraTests/             Swift Testing unit tests (+ opt-in integration tests against a controller)
 ```
 
@@ -52,7 +51,7 @@ and shows what each light is putting out. Start it from the repository root:
 cd simulator && cargo run --release
 ```
 
-In the app, open the **Controller** tab and enter `127.0.0.1:8080` (Mac or iOS Simulator).
+In the app, open the **Connection** tab and enter `127.0.0.1:8080` (Mac or iOS Simulator).
 
 To reach the simulator from a phone on the same WiFi, bind it to every interface and use the Mac's
 IP address in the app:
@@ -64,130 +63,40 @@ cd simulator && cargo run --release -- --host 0.0.0.0 --port 8080
 `--latency 30` adds 30 ms to each request to feel more like the board. See
 [`../simulator/README.md`](../simulator/README.md) for the rest.
 
-### Music mode
+### Light modes
 
-Open the **Music** tab and turn on **Listen to the microphone**. Allow microphone access the first
-time; on a Mac, a denied prompt can be changed in System Settings › Privacy & Security › Microphone.
+The **Mode** tab picks the controller's light mode. The mode runs on the controller itself
+(`/mode` in the API), so it keeps going with the app closed, and every phone sees the same one.
 
-The tab has these sections:
-- **Listen:** the microphone switch, its status, the beat and the input level.
-- **Sync Mode:** one menu that loads, saves, renames and deletes Sync Modes.
-- **Tempo**
-- **Lights:** one row per fixture. Choose a light to pick its mode, then set up its channels or
-  its color shift on that light's page.
-- **Tuning** (collapsed): beat sensitivity, the spike filter, the noise gate and the level bars.
-  Raise the **spike filter** if short clicks or bumps still trigger lights; lower it if real hits
-  feel late.
+- **Manual:** each fixture gets a color picker (for color fixtures) and a fader per channel, right
+  on the Mode tab. In manual mode the Fixtures tab also shows the universe grid (all channels,
+  colored by fixture; tap one to set it) under the patch.
+- **Beat Sync:** the controller listens with its own microphone (analog pin A0). On each beat,
+  the lights flash the next palette color and fade out. **Sensitivity** sets how readily beats
+  are heard, and **Flash length** how long each flash takes to fade. A meter shows the
+  microphone's level and the beats coming in, read from the controller twice a second while the
+  tab is open.
+- **Gradient:** the lights fade smoothly through the palette and loop. **Fade time** (0.1 to 60
+  seconds per color, on a logarithmic slider) sets the speed.
+- **Colors:** the palette for both effects, 1 to 8 colors. **Spread across lights** gives each
+  light a different starting point in the palette, in address order, instead of the same color.
 
-**Tempo.** With **Manual BPM** off, beats are detected in the mic's bass. With it on, a steady
-metronome beats at the BPM you set with the stepper or **Tap**. Tapping also switches to manual.
+While an effect is running, the fixtures keep their manual values, which show again when you
+switch back to Manual. Blackout also switches
+the controller back to Manual.
 
-**Each light follows one of two modes:**
-- **Channels:** each of its channels follows its own setting, described below.
-- **Color shift:** a color show with the light's own colors, gain and smoothness.
-
-**Color shift.** Every time the music peaks past the trigger line, the light jumps to a new color.
-Each light has its own settings and trigger, so lights with different gains can react to different
-peaks.
-- **Colors:**
-  - **Palette** plays your colors in order. You can have 1–8; tap a swatch to change it, or use
-    − and + to remove or add one.
-  - **Random** picks a new, fully saturated color each time, at least 60° round the color wheel
-    from the last one.
-- **Trigger:**
-  - With auto BPM, the trigger is the bass level times **Gain** (0.5–3×) crossing the line at
-    70%. The meter under the slider shows it.
-  - It has to fall below 55% before it can trigger again, so one hit is one trigger.
-  - Color changes are at least 200 ms apart; a peak sooner than that keeps the current color.
-  - With manual BPM, every metronome beat is a trigger.
-- **While on:** the color stays at full while the peak lasts.
-- **After the peak, Smoothness decides what happens:**
-  - **0%:** the color stays on until the next peak.
-  - **100%:** it goes dark as soon as the peak ends.
-  - **In between:** it holds for (1 − s) × 1 s, then fades over (1 − s) × 2 s.
-- **Channels:** with an intensity or dimmer channel, the color stays full and the dimmer fades;
-  otherwise the color itself fades. A white channel takes the part of the color that red, green
-  and blue share. Other channels are left alone.
-
-**Channels.** In Channels mode, every channel of the light has a sync style and a source:
-
-| Style | BPM source | Low / Mid / High source |
-|---|---|---|
-| **Off** | Not synced: keeps its fader value | same |
-| **Flash** | 255 for a moment on each beat (150 ms, or half a beat if shorter), else 0 | 255 once the band reaches 60%, until it falls below 45%; else 0 |
-| **Fade** | 255 on the beat, ramping down to 0 by the next beat | follows the band's level, 0–255 |
-
-Until you change a channel, it uses a default based on its name:
-- red: Flash on BPM
-- green: Fade on Mid
-- blue: Fade on High
-- intensity or dimmer: Fade on Low
-- everything else: Off
-
-**Sync Modes.** **Save as New…** stores the BPM mode, the manual BPM, each light's mode, every
-channel's setting and the color-shift settings under a name. Beat sensitivity and the noise gate
-depend on the room, so they aren't saved in Sync Modes. Choosing a Sync Mode from the picker loads it. If you then change
-something, **Save Changes** updates it; Rename and Delete work on the selected mode. Settings are
-stored in `UserDefaults` on the device, and the current settings come back on the next launch.
-Channels are matched by fixture name and channel name, so a Sync Mode still applies after the
-board restarts and renumbers its fixtures.
-
-How it works (`DMXtra/Music/`):
-
-1. `MicrophoneInput` slides a 2048-sample window over the default mic in **hops** of 512 samples
-   (~11 ms at 48 kHz). It runs `AudioPipeline` on every hop, on the audio thread. Every 4 hops it
-   hands the app a frame, marked as a beat if any hop in between had one.
-2. `SpectrumAnalyzer` removes the DC offset, applies a Hann window and runs an FFT. From that it
-   produces:
-   - **band levels**: bass 40–160 Hz, mids 160–1200 Hz, highs 1.2–6 kHz;
-   - **loudness** in dBFS;
-   - **low-band spectral flux**: how much the 40–200 Hz range rose since the previous hop,
-     summed on a log scale, `Σ max(0, log(1+γ|X|) − previous)`. It's large on a kick drum and near
-     zero for steady sound or noise.
-3. `AudioPipeline` treats anything quieter than the noise gate as silence. It averages the flux
-   over 4 hops (one window's worth) and passes the result on as the **novelty** signal.
-4. `OnsetDetector` picks **beats** out of the novelty, using the aubio peak-picking method
-   (reimplemented, not copied). A hop is a beat when all of these are true:
-   - it is a local peak;
-   - it is above `median + λ·mean` of the last ~0.5 s, with λ = 3.5 − sensitivity, so 2.1 by
-     default;
-   - it comes at least 250 ms after the previous beat.
-5. `TempoEstimator` finds the **BPM**. It autocorrelates the last 6 s of novelty at lags between
-   60 and 180 BPM and weights each lag toward 120 BPM on a log scale, the prior librosa uses. It
-   reports 0 when there's no clear pulse.
-6. `LevelNormalizer` turns each band into a 0–1 level by dividing by its own gain.
-   - The gain jumps up with loud sound and falls back over ~4 s, using `ExpFilter`, which follows
-     scottlawsonbc/audio-reactive-led-strip (MIT). Quiet passages therefore stay dim instead of
-     being turned up.
-   - A band's gain never drops below:
-     - ¼ of the loudest band's gain, so a nearly empty band can't light up on noise;
-     - ¾ of that band's own loudness over the last ~20 s, so a small spike in a quiet passage
-       stays small;
-     - the gate.
-   - **Spike filter:** the level rises with a time constant of 0–80 ms (40 ms at the default 50%),
-     so a sound has to last to reach full. In tests, 10 ms bass clicks peak at 0.51–0.56 while
-     real kicks of the same peak amplitude reach 0.76–0.80. That puts both the Flash line (0.6)
-     and the color-shift line (0.7) between them.
-7. `SyncEngine` picks the beat: detected (auto) or from `BeatClock` (manual). It also steps the
-   `ColorShift` show of each light set to it. For each light it then works out the values by the
-   light's mode: the
-   color-shift values, or each channel's value from its `ChannelSync` setting, as in the table
-   above. The settings types are in `ChannelSync.swift`.
-8. `AppModel.applyMusicLook` updates the screen right away and queues the values as `POST /dmx`
-   writes, one per run of consecutive channels. Like the faders, only the newest look is sent, at
-   most 20 times a second. After three failed sends in a row, music mode stops with a message.
-
-While music mode is on, polls don't overwrite the fixtures' values. Blackout and switching
-controllers turn music mode off.
+Mode changes are shown right away and sent as `PATCH /mode`, one request at a time and at most 20
+a second, with changes made in between merged into the next request, so dragging a slider or the
+color picker doesn't flood the board. Polls don't overwrite a change that is still on its way.
 
 ### Against the board
 
-Enter the board's IP address (e.g. `10.103.210.50`) in the Controller tab. Port 80 is the default,
+Enter the board's IP address (e.g. `10.103.210.50`) in the Connection tab. Port 80 is the default,
 so no port is needed. The phone or Mac must be on the same network as the board.
 
 The address is saved in `UserDefaults` and reconnected on launch. It can also be passed on the
 command line, which is handy for the Mac build: `DMXtra.app/Contents/MacOS/DMXtra -controllerAddress 127.0.0.1:8080`.
-Debug builds also accept `-DMXtraTab universe|controller` to open on that tab.
+Debug builds also accept `-DMXtraTab connection|fixtures|mode` to open on that tab.
 
 ### Running on an iPhone
 
@@ -213,8 +122,8 @@ cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'plat
 cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'generic/platform=iOS Simulator' build
 ```
 
-Unit tests cover model decoding (using the JSON from API.md), the rate-limiting logic, and the
-next-free-address calculation. The `MockServerIntegrationTests` suite drives the real
+Unit tests cover model decoding (using the JSON from API.md), mode updates, the rate-limiting
+logic, and the next-free-address calculation. The `MockServerIntegrationTests` suite drives the real
 `ControllerClient` and `AppModel` against a running simulator (or board). It is skipped unless
 `DMXTRA_MOCK_URL` is set. Note that it changes the controller's state and ends with a blackout:
 
@@ -248,6 +157,7 @@ The board handles one connection at a time and closes it after each response, so
   different channels are merged), and the last value is always sent after the user lets go.
   (`ThrottleCore` and `FixtureUpdateThrottle` in `Model/UpdateThrottle.swift`.)
 - **Polling.** While the Fixtures, fixture control, or Universe screens are visible, the app polls
-  `GET /fixtures` every 2 seconds (the Universe screen also polls `GET /dmx`), so changes from other
-  clients show up. Polls never overwrite a fixture that's being edited: updates for it are held back
+  `GET /fixtures` and `GET /mode` every 2 seconds (the Universe screen also polls `GET /dmx`), so
+  changes from other clients show up. The Mode tab polls `GET /mode` every half second in beat
+  mode, for the microphone meter. Polls never overwrite a fixture that's being edited: updates for it are held back
   while a control is held, while an update is waiting or in flight, and for 1.5 s afterwards.

@@ -1,11 +1,14 @@
 //! Simulated controller state. Mirrors the data model in embedded/src/main.cpp:
-//! the universe is the single source of truth, fixtures (the patch) are named
-//! views onto it, and lights (receivers) read their channels from it.
+//! the universe holds the manual values, fixtures (the patch) are named views
+//! onto it, the mode's effect is drawn over it on the way out, and lights
+//! (receivers) read their channels from that output.
 
 use std::collections::VecDeque;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
-pub const FIRMWARE_VERSION: &str = "0.2.0";
+use crate::effect::{self, Audio, LightMode, ModeSettings};
+
+pub const FIRMWARE_VERSION: &str = "0.3.0";
 pub const UNIVERSE_SIZE: usize = 512;
 pub const MAX_FIXTURES: usize = 32;
 pub const MAX_NAME_LEN: usize = 31;
@@ -30,7 +33,7 @@ pub const FIXTURE_TYPES: &[FixtureType] = &[
     // 7-channel RGB par: see par.rs for how it behaves.
     FixtureType {
         key: "par7",
-        label: "RGB Par (7 ch)",
+        label: "RGB Par",
         channels: &["dimmer", "red", "green", "blue", "strobe", "mode", "speed"],
     },
 ];
@@ -81,11 +84,14 @@ pub struct LogEntry {
 }
 
 pub struct Sim {
-    pub universe: [u8; UNIVERSE_SIZE], // index 0 == DMX channel 1
+    pub universe: [u8; UNIVERSE_SIZE], // manual values; index 0 == DMX channel 1
     pub fixtures: Vec<Fixture>,
     pub next_fixture_id: u16,
     pub lights: Vec<Light>,
     pub log: VecDeque<LogEntry>,
+    pub mode: ModeSettings,
+    pub audio: Audio,
+    started: Instant,
 }
 
 impl Sim {
@@ -97,6 +103,9 @@ impl Sim {
             next_fixture_id: 1,
             lights: Vec::new(),
             log: VecDeque::new(),
+            mode: ModeSettings::default(),
+            audio: Audio::default(),
+            started: Instant::now(),
         };
         // The default patch, the same as the board's: two RGB fixtures on channels
         // 1-3 and 4-6.
@@ -111,6 +120,39 @@ impl Sim {
             self.log.pop_front();
         }
         self.log.push_back(LogEntry { time: SystemTime::now(), line: line.into() });
+    }
+
+    /// Milliseconds since the simulator started (the board's millis()).
+    pub fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// What goes out on the DMX line right now: the manual values with the
+    /// mode's effect drawn over them.
+    pub fn output(&self) -> [u8; UNIVERSE_SIZE] {
+        effect::render(&self.universe, &self.fixtures, &self.mode, &self.audio, self.now_ms())
+    }
+
+    /// A beat from the simulated microphone. Like the board, beats only count
+    /// in beat mode.
+    pub fn beat(&mut self) {
+        if self.mode.mode == LightMode::Beat {
+            let now = self.now_ms();
+            self.audio.beat(now);
+        }
+    }
+
+    pub fn set_light_mode(&mut self, mode: LightMode) {
+        if mode != self.mode.mode && mode == LightMode::Beat {
+            self.audio.reset();
+        }
+        self.mode.mode = mode;
+    }
+
+    /// POST /blackout: every manual value to 0, and back to manual mode.
+    pub fn blackout(&mut self) {
+        self.universe = [0; UNIVERSE_SIZE];
+        self.mode.mode = LightMode::Manual;
     }
 
     pub fn find_fixture(&self, id: u16) -> Option<usize> {
@@ -182,10 +224,11 @@ impl Sim {
         &self.universe[f.address - 1..f.address - 1 + f.ty().channel_count()]
     }
 
-    pub fn light_values(&self, l: &Light) -> &[u8] {
+    /// The channels a light receives from `output` (see `Sim::output`).
+    pub fn light_values<'a>(&self, l: &Light, output: &'a [u8; UNIVERSE_SIZE]) -> &'a [u8] {
         let start = l.address - 1;
         let end = (start + l.ty().channel_count()).min(UNIVERSE_SIZE);
-        &self.universe[start..end]
+        &output[start..end]
     }
 
     /// Fixtures sorted by address (then id), like GET /fixtures.

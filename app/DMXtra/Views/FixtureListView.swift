@@ -1,98 +1,82 @@
 import SwiftUI
 
-/// The patch: every fixture, with add / edit / delete.
+/// The patch: every fixture, with add / edit / delete, and the universe below
+/// it in manual mode.
 struct FixtureListView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    let showController: () -> Void
+    let showConnection: () -> Void
 
     @State private var showingAdd = false
     @State private var editing: Fixture?
-    @State private var pendingDelete: Fixture?
-    @State private var deleteError: ControllerError?
+
+    private var canAdd: Bool { model.connection.isConnected && !model.fixtureTypes.isEmpty }
 
     var body: some View {
         NavigationStack {
             content
                 .navigationTitle("Fixtures")
-                .navigationDestination(for: Fixture.ID.self) { id in
-                    FixtureControlView(fixtureID: id)
-                }
                 .toolbar {
                     ToolbarItem(placement: .automatic) {
                         Button { showingAdd = true } label: { Label("Add Fixture", systemImage: "plus") }
-                            .disabled(!model.connection.isConnected || model.fixtureTypes.isEmpty)
+                            .disabled(!canAdd)
                     }
                 }
                 .controllerChrome()
                 .sheet(isPresented: $showingAdd) { AddFixtureView() }
                 .sheet(item: $editing) { EditFixtureView(fixture: $0) }
-                .alert(
-                    "Couldn't delete fixture",
-                    isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } }),
-                    presenting: deleteError
-                ) { _ in
-                    Button("OK", role: .cancel) {}
-                } message: { Text($0.serverMessage ?? $0.localizedDescription) }
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
-                    await model.pollWhileVisible()
+                    await model.pollWhileVisible(includeUniverse: true)
                 }
         }
     }
 
     @ViewBuilder private var content: some View {
         if model.fixtures.isEmpty && !model.connection.isConnected {
-            NotConnectedView(showController: showController)
+            NotConnectedView(showConnection: showConnection)
+        } else if model.fixtures.isEmpty {
+            ContentUnavailableView {
+                Label("No Fixtures", systemImage: "lightbulb.2")
+            } actions: {
+                Button("Add Fixture") { showingAdd = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canAdd)
+            }
         } else {
             List {
                 Section {
-                    ConnectionStatusView()
-                }
-                Section {
-                    if model.fixtures.isEmpty {
-                        Text("No fixtures patched. Tap + to add one.")
-                            .foregroundStyle(.secondary)
-                    }
                     ForEach(model.fixtures) { fixture in
-                        NavigationLink(value: fixture.id) {
+                        Button { editing = fixture } label: {
                             FixtureRow(fixture: fixture, typeLabel: model.typeLabel(for: fixture))
+                                .contentShape(Rectangle())
                         }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button { pendingDelete = fixture } label: { Label("Delete", systemImage: "trash") }
-                                .tint(.red)
-                            Button { editing = fixture } label: { Label("Edit", systemImage: "pencil") }
-                                .tint(.blue)
-                        }
-                        .contextMenu {
-                            Button { editing = fixture } label: { Label("Edit…", systemImage: "pencil") }
-                            Button(role: .destructive) { pendingDelete = fixture } label: {
-                                Label("Delete…", systemImage: "trash")
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) { delete(fixture) } label: {
+                                Label("Delete", systemImage: "trash")
                             }
                         }
-                        // Attached to the row so the confirmation is anchored to it.
-                        .confirmationDialog(
-                            "Delete \(fixture.name)?",
-                            isPresented: Binding(
-                                get: { pendingDelete?.id == fixture.id },
-                                set: { if !$0 { pendingDelete = nil } }
-                            ),
-                            titleVisibility: .visible
-                        ) {
-                            Button("Delete", role: .destructive) { delete(fixture) }
-                        } message: {
-                            Text("\(fixture.channelsDescription) will be unpatched and set to 0.")
+                        .contextMenu {
+                            Button { editing = fixture } label: { Label("Edit", systemImage: "pencil") }
+                            Button(role: .destructive) { delete(fixture) } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
                         }
                     }
-                } header: {
-                    if let info = model.info {
-                        Text("Patch · \(model.fixtures.count) of \(info.maxFixtures)")
-                    } else {
-                        Text("Patch")
+                }
+                // Firmware without light modes is always manual.
+                if model.lightMode.map({ $0.mode == .manual }) ?? true {
+                    Section("Universe") {
+                        UniverseGrid()
+                            .padding(.vertical, 4)
                     }
                 }
             }
-            .refreshable { await model.refreshFixtures() }
+            .refreshable {
+                await model.refreshFixtures()
+                await model.refreshUniverse()
+            }
         }
     }
 
@@ -101,7 +85,7 @@ struct FixtureListView: View {
             do {
                 try await model.deleteFixture(id: fixture.id)
             } catch let error as ControllerError {
-                deleteError = error
+                model.lastError = error
             } catch {}
         }
     }

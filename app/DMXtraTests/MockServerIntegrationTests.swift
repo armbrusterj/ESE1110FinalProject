@@ -65,6 +65,20 @@ struct MockServerIntegrationTests {
         #expect(dmx.values == [0])
     }
 
+    @Test func modeRoundTripAndBlackoutReturnsToManual() async throws {
+        let client = client
+        let red = RGBColor(red: 255, green: 0, blue: 0)
+        let state = try await client.updateMode(ModeUpdate(mode: .gradient, colors: [red], fadeMs: 500))
+        #expect(state.mode == .gradient && state.colors == [red] && state.fadeMs == 500)
+        #expect(try await client.info().mode == .gradient)
+        await #expect(throws: ControllerError.server(status: 400, message: "decayMs must be a whole number 50-2000")) {
+            _ = try await client.updateMode(ModeUpdate(mode: .beat, decayMs: 10))
+        }
+        #expect(try await client.mode().mode == .gradient, "a rejected change applies nothing")
+        try await client.blackout()
+        #expect(try await client.mode().mode == .manual)
+    }
+
     /// Many callers at once must still reach the one-connection-at-a-time server in order.
     @Test func parallelCallersAreSerialized() async throws {
         let client = client

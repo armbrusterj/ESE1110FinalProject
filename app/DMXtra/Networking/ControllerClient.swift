@@ -68,6 +68,14 @@ actor ControllerClient {
         _ = try await send("POST", "/blackout")
     }
 
+    func mode() async throws -> ModeState {
+        try await decode(send("GET", "/mode"))
+    }
+
+    func updateMode(_ update: ModeUpdate) async throws -> ModeState {
+        try await decode(send("PATCH", "/mode", body: update))
+    }
+
     // MARK: - Plumbing
 
     private func send(_ method: String, _ path: String, body: some Encodable) async throws -> Data {

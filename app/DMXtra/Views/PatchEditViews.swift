@@ -22,13 +22,13 @@ struct AddFixtureView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name", text: $name, prompt: Text("Wash 3"))
+                    TextField("Name", text: $name)
                     Picker("Type", selection: $typeKey) {
                         ForEach(model.fixtureTypes) { type in
-                            Text("\(type.label) (\(type.channelCount) ch)").tag(type.type)
+                            Text(type.pickerLabel).tag(type.type)
                         }
                     }
-                    NumberField(title: "Start address", value: addressBinding, range: 1...model.universeSize)
+                    NumberField(title: "Address", value: addressBinding, range: 1...model.universeSize)
                     if let type = selectedType {
                         AddressHint(
                             address: address,
@@ -103,7 +103,6 @@ struct EditFixtureView: View {
     @State private var name = ""
     @State private var address = 1
     @State private var saving = false
-    @State private var confirmingDelete = false
     @State private var error: ControllerError?
 
     var body: some View {
@@ -112,7 +111,7 @@ struct EditFixtureView: View {
                 Section {
                     TextField("Name", text: $name)
                     LabeledContent("Type", value: model.typeLabel(for: fixture))
-                    NumberField(title: "Start address", value: $address, range: 1...model.universeSize)
+                    NumberField(title: "Address", value: $address, range: 1...model.universeSize)
                     AddressHint(
                         address: address,
                         type: FixtureType(type: fixture.type, label: model.typeLabel(for: fixture),
@@ -121,28 +120,22 @@ struct EditFixtureView: View {
                         suggested: nil,
                         useSuggested: { address = $0 }
                     )
-                } footer: {
-                    Text("Moving a fixture carries its current values with it; the channels it leaves go to 0. To change the type, delete the fixture and add a new one.")
                 }
                 if let error {
                     Section { ErrorText(error: error) }
                 }
                 Section {
-                    Button("Delete Fixture", role: .destructive) { confirmingDelete = true }
+                    Button("Delete Fixture", role: .destructive, action: delete)
+                        .disabled(saving)
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Edit \(fixture.name)")
+            .navigationTitle("Edit Fixture")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save).disabled(!canSave)
                 }
-            }
-            .confirmationDialog("Delete \(fixture.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive, action: delete)
-            } message: {
-                Text("\(fixture.channelsDescription) will be unpatched and set to 0.")
             }
             .onAppear {
                 name = fixture.name
@@ -191,8 +184,8 @@ struct EditFixtureView: View {
     }
 }
 
-/// "Uses channels 7–9", plus a local warning about overlaps. The server has
-/// the final say; this only saves a round trip in the obvious cases.
+/// A local warning about overlaps, and a shortcut to the next free address.
+/// The server has the final say; this only saves a round trip in the obvious cases.
 private struct AddressHint: View {
     @Environment(AppModel.self) private var model
     let address: Int
@@ -202,25 +195,22 @@ private struct AddressHint: View {
     let useSuggested: (Int) -> Void
 
     var body: some View {
-        let end = address + type.channelCount - 1
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Uses channels \(PatchMath.rangeLabel(address...max(address, end)))")
-                .foregroundStyle(.secondary)
-            if !PatchMath.fits(address: address, channelCount: type.channelCount, universeSize: model.universeSize) {
-                Label("Doesn't fit in the universe", systemImage: "exclamationmark.triangle.fill")
+        let fits = PatchMath.fits(address: address, channelCount: type.channelCount, universeSize: model.universeSize)
+        let overlaps = PatchMath.overlaps(address: address, channelCount: type.channelCount,
+                                          fixtures: model.fixtures, excluding: excluding)
+        let next = suggested ?? model.suggestedAddress(channelCount: type.channelCount, excluding: excluding)
+        if !fits || overlaps {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(fits ? "Overlaps another fixture" : "Doesn't fit in the universe",
+                      systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-            } else if PatchMath.overlaps(address: address, channelCount: type.channelCount,
-                                         fixtures: model.fixtures, excluding: excluding) {
-                Label("Overlaps another fixture", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                if let next, next != address {
+                    Button("Use next free address (\(next))") { useSuggested(next) }
+                        .buttonStyle(.borderless)
+                }
             }
-            let next = suggested ?? model.suggestedAddress(channelCount: type.channelCount, excluding: excluding)
-            if let next, next != address {
-                Button("Use next free address (\(next))") { useSuggested(next) }
-                    .buttonStyle(.borderless)
-            }
+            .font(.footnote)
         }
-        .font(.footnote)
     }
 }
 

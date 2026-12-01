@@ -1,11 +1,13 @@
-//! egui window: one card per simulated light showing its output, a form to add
-//! lights, the controller's patch, the raw universe, and a request log.
+//! egui window: one card per simulated light showing its output, the light mode
+//! with a stand-in for the board's microphone, a form to add lights, the
+//! controller's patch, the DMX output, and a request log.
 
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
 
+use crate::effect::LightMode;
 use crate::state::*;
 
 pub struct SimApp {
@@ -16,6 +18,12 @@ pub struct SimApp {
     new_address: usize,
     also_patch: bool,
     message: Option<(bool, String)>, // (is_error, text)
+    /// Simulated microphone: a steady beat at `bpm` while on.
+    metronome: bool,
+    bpm: f64,
+    /// Window time the metronome started, and the last beat number it sent.
+    metronome_start: f64,
+    metronome_beat: i64,
 }
 
 impl SimApp {
@@ -28,6 +36,10 @@ impl SimApp {
             new_address: 7,
             also_patch: true,
             message: None,
+            metronome: false,
+            bpm: 120.0,
+            metronome_start: 0.0,
+            metronome_beat: 0,
         }
     }
 }
@@ -125,7 +137,7 @@ impl eframe::App for SimApp {
                 ui.label(format!("{} / {MAX_FIXTURES} fixtures patched", sim.fixtures.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Blackout").clicked() {
-                        sim.universe = [0; UNIVERSE_SIZE];
+                        sim.blackout();
                         sim.log("UI blackout");
                     }
                 });
@@ -134,6 +146,8 @@ impl eframe::App for SimApp {
 
         egui::Panel::right("side").min_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                self.mode_panel(ui, &mut sim);
+                ui.separator();
                 self.add_light_form(ui, &mut sim);
                 ui.separator();
                 patch_list(ui, &sim);
@@ -154,6 +168,10 @@ impl eframe::App for SimApp {
                     .weak(),
                 );
                 ui.add_space(6.0);
+                let output = sim.output();
+                if sim.mode.mode != LightMode::Manual {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                }
                 let mut remove = None;
                 // Lay the cards out in rows that fit the panel. (horizontal_wrapped can't
                 // wrap these: it doesn't know a card's width until it has drawn it.)
@@ -163,7 +181,7 @@ impl eframe::App for SimApp {
                 for row_start in (0..total).step_by(per_row) {
                     ui.horizontal_top(|ui| {
                         for i in row_start..(row_start + per_row).min(total) {
-                            if light_card(ui, &mut sim, i) {
+                            if light_card(ui, &mut sim, i, &output) {
                                 remove = Some(i);
                             }
                         }
@@ -176,8 +194,8 @@ impl eframe::App for SimApp {
                     ui.label("No lights. Add one on the right, or patch a fixture from the app.");
                 }
                 ui.add_space(12.0);
-                egui::CollapsingHeader::new("Universe (channels 1-512)").default_open(true).show(ui, |ui| {
-                    universe_grid(ui, &sim);
+                egui::CollapsingHeader::new("DMX output (channels 1-512)").default_open(true).show(ui, |ui| {
+                    universe_grid(ui, &sim, &output);
                 });
             });
         });
@@ -185,6 +203,73 @@ impl eframe::App for SimApp {
 }
 
 impl SimApp {
+    /// The controller's light mode (as GET /mode reports it) and the simulated
+    /// microphone that feeds beat mode.
+    fn mode_panel(&mut self, ui: &mut egui::Ui, sim: &mut Sim) {
+        ui.heading("Mode");
+        let mut mode = sim.mode.mode;
+        egui::ComboBox::from_id_salt("mode").selected_text(mode.label()).show_ui(ui, |ui| {
+            for m in LightMode::ALL {
+                ui.selectable_value(&mut mode, m, m.label());
+            }
+        });
+        if mode != sim.mode.mode {
+            sim.set_light_mode(mode);
+            sim.log(format!("UI mode {}", mode.key()));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for c in &sim.mode.colors {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
+            }
+        });
+        let m = &sim.mode;
+        let detail = match m.mode {
+            LightMode::Manual => "Fixtures show their channel values.".to_string(),
+            LightMode::Gradient => format!("{:.1} s per color", m.fade_ms as f64 / 1000.0),
+            LightMode::Beat => format!("sensitivity {}, {} ms flash", m.sensitivity, m.decay_ms),
+        };
+        let spread = if m.mode != LightMode::Manual && m.spread { " · spread" } else { "" };
+        ui.label(RichText::new(format!("{detail}{spread}")).weak());
+
+        ui.add_space(4.0);
+        ui.strong("Microphone (simulated)");
+        ui.label(
+            RichText::new("The board listens on A0. Here, beats come from these controls, and only count in beat mode.")
+                .weak()
+                .small(),
+        );
+        let beat_mode = sim.mode.mode == LightMode::Beat;
+        ui.add_enabled_ui(beat_mode, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Level");
+                ui.add(egui::Slider::new(&mut sim.audio.level, 0..=100).suffix("%"));
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Beat").clicked() {
+                    sim.beat();
+                }
+                let now = ui.input(|i| i.time);
+                if ui.checkbox(&mut self.metronome, "Metronome").changed() && self.metronome {
+                    self.metronome_start = now;
+                    self.metronome_beat = -1;
+                }
+                ui.add_enabled(self.metronome, egui::DragValue::new(&mut self.bpm).range(30.0..=300.0).suffix(" BPM"));
+            });
+            ui.label(RichText::new(format!("{} beats heard", sim.audio.beats)).small());
+        });
+        if beat_mode && self.metronome {
+            let now = ui.input(|i| i.time);
+            let n = ((now - self.metronome_start) * self.bpm / 60.0).floor() as i64;
+            if n > self.metronome_beat {
+                self.metronome_beat = n;
+                sim.beat();
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn add_light_form(&mut self, ui: &mut egui::Ui, sim: &mut Sim) {
         ui.heading("Add light");
         let ty = &FIXTURE_TYPES[self.new_type];
@@ -245,12 +330,12 @@ impl SimApp {
 }
 
 /// Draws one light. Returns true if its remove button was clicked.
-fn light_card(ui: &mut egui::Ui, sim: &mut Sim, i: usize) -> bool {
+fn light_card(ui: &mut egui::Ui, sim: &mut Sim, i: usize, output: &[u8; UNIVERSE_SIZE]) -> bool {
     let mut removed = false;
     let light = sim.lights[i].clone();
     let ty = light.ty();
     let count = ty.channel_count();
-    let values = sim.light_values(&light).to_vec();
+    let values = sim.light_values(&light, output).to_vec();
     let (status_color, status) = patch_status(sim, &light);
     let linked = sim.linked_fixture(&light).cloned();
     let title = linked.as_ref().map_or(light.name.clone(), |f| f.name.clone());
@@ -371,8 +456,9 @@ fn request_log(ui: &mut egui::Ui, sim: &Sim) {
     }
 }
 
-/// 512 cells, 32 per row; each cell's brightness is its channel value.
-fn universe_grid(ui: &mut egui::Ui, sim: &Sim) {
+/// 512 cells, 32 per row; each cell's brightness is its value on the DMX line.
+/// In beat and gradient mode that's the effect, not the manual value the API reports.
+fn universe_grid(ui: &mut egui::Ui, sim: &Sim, output: &[u8; UNIVERSE_SIZE]) {
     const COLS: usize = 32;
     let cell = ((ui.available_width() - 40.0) / COLS as f32).clamp(10.0, 26.0);
     let rows = UNIVERSE_SIZE / COLS;
@@ -391,7 +477,7 @@ fn universe_grid(ui: &mut egui::Ui, sim: &Sim) {
         );
         for col in 0..COLS {
             let ch = row * COLS + col + 1;
-            let v = sim.universe[ch - 1];
+            let v = output[ch - 1];
             let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 40.0 + col as f32 * cell, y), Vec2::splat(cell))
                 .shrink(1.0);
             let g = 30 + (v as u32 * 225 / 255) as u8;
@@ -406,7 +492,12 @@ fn universe_grid(ui: &mut egui::Ui, sim: &Sim) {
         let row = ((pos.y - rect.top()) / cell).floor();
         if col >= 0.0 && (col as usize) < COLS && row >= 0.0 && (row as usize) < rows {
             let ch = row as usize * COLS + col as usize + 1;
-            resp.on_hover_text(format!("Channel {ch}: {}", sim.universe[ch - 1]));
+            let (out, manual) = (output[ch - 1], sim.universe[ch - 1]);
+            resp.on_hover_text(if out == manual {
+                format!("Channel {ch}: {out}")
+            } else {
+                format!("Channel {ch}: {out} (manual value {manual})")
+            });
         }
     }
 }

@@ -39,15 +39,15 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
 
 - Runs on an **Arduino UNO R4 WiFi** and joins your WiFi network. It prints its IP address on the
   serial monitor at startup.
-- Holds a **512-channel DMX universe** (values 0–255). The universe is the only place values are
-  stored. Fixtures are named views onto it.
+- Holds a **512-channel DMX universe** (values 0–255): the manual values. Fixtures are named
+  views onto it.
 - Keeps a **patch of up to 32 fixtures**, each with a name, a type and a start address. Fixtures
   can't overlap.
 - **Fixture types** come from the controller (`GET /fixture-types`): Dimmer (1 channel), RGB (3),
-  RGBW (4) and **RGB Par (7 ch)**. The par's channels are dimmer, red, green, blue, strobe, mode
+  RGBW (4) and **RGB Par** (7). The par's channels are dimmer, red, green, blue, strobe, mode
   (RGB, fixed color, gradient, pulse, jump) and speed. Clients don't hard-code the list.
 - **JSON HTTP API** on port 80: read and patch fixtures (`/fixtures`), read and write raw channels
-  (`/dmx`), and `/blackout`. Errors come back as `{"error": "..."}` with clear status codes (400,
+  (`/dmx`), the light mode (`/mode`), and `/blackout`. Errors come back as `{"error": "..."}` with clear status codes (400,
   404, 405, 409 overlap, 413 body too large, 507 patch full). Full reference:
   [`embedded/API.md`](embedded/API.md).
 - **DMX output** through a Conceptinetics DMX RDM Shield (CTC-DRA-10-1): the universe goes out
@@ -55,44 +55,44 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
   fixtures. Shield jumpers: TX and RX on **uart**, the third on **DE**, and **EN**. The
   firmware drives D1 (data) and D2 (transmit enable), and sends the full 512-channel universe
   at 250 kbaud, plus right away after any change. Without the shield, the firmware still runs.
-- Boots with a default patch: "Wash 1" at address 1 and "Wash 2" at address 4. The patch resets on
-  reboot.
+- **Light modes** (`GET`/`PATCH /mode`): **manual** (fixtures show their channel values),
+  **beat** (fixtures flash through a color palette on each beat heard by a microphone on **A0**)
+  and **gradient** (fixtures fade smoothly through the palette). The effects are drawn over the
+  universe on the way out, so the manual values are kept and come back in manual mode. They
+  drive each fixture's color, dimmer, strobe and mode channels by name, so a par is put in RGB
+  mode automatically.
+- **Microphone**: any analog mic module with its output on A0 (powered from 5 V or 3.3 V, output
+  centered between 0 V and its supply). In beat mode the board samples it 4000 times a second on
+  a timer, runs an FFT ([arduinoFFT](https://github.com/kosme/arduinoFFT)) every 32 ms, and counts
+  a beat when the bass (about 45–160 Hz) jumps above its average over the last second. Build with
+  `-DMIC_DEBUG=1` to plot the bass level and beat threshold in the serial plotter for tuning.
+- Boots with a default patch: "Wash 1" at address 1 and "Wash 2" at address 4, in manual mode.
+  The patch and mode reset on reboot.
 
 ### App (iOS, iPadOS and macOS)
 
+Three tabs, in the order you use them: **Connection**, **Fixtures**, **Mode**.
+
+- **Connection**: the controller's address (IP or hostname, optional port). It's saved and
+  reconnected on launch, and connecting moves on to Fixtures.
 - **Fixtures**: the patch at a glance, with each fixture's current color, type and channels.
-  Add a fixture (with a "next free address" suggestion), or swipe to delete one.
-- **Fixture control**: a color picker for color fixtures, plus a fader for every channel.
-  Fixture types the app has never seen still work: they get one labelled fader per channel.
-  - On an RGB Par, the strobe and mode faders also get a menu of their ranges (Off/Strobe; RGB,
-    Fixed color, Gradient, Pulse, Jump).
-  - Picking a color puts the par back in RGB mode, and raises its dimmer if it was at 0.
-  - In music mode, a par whose colors follow the music is held in RGB mode. Turn its colors Off
-    and it keeps running its own program, so its dimmer can still pulse to the bass.
-- **Edit fixtures**: rename, re-address or delete a fixture. Overlaps and other errors show the
-  controller's own message.
-- **Universe**: all 512 channels in a grid, colored by fixture, with a legend. Tap a channel to set
-  its value directly.
-- **Music**: listens to the device's microphone (the Mac's built-in mic, or the iPhone's) and makes
-  fixture channels follow the music. An FFT splits each ~43 ms of audio into low, mid and high
-  bands.
-  - **Tempo:** comes from bass hits (auto), or from a manual BPM you set with a stepper or tap
-    tempo.
-  - **Each light** follows either its own **Channels** or a **Color shift**, set up on that
-    light's page.
-  - **Color shift:** every peak past the trigger line switches the light to the next color of
-    its palette, or to a random one. Each light has its own **Gain** (which peaks count) and
-    **Smoothness** (how long each color holds and fades).
-  - **Channels:** each one is **Off**, **Flash** (on/off) or **Fade** (analog), following the
-    **BPM**, **Low**, **Mid** or **High** source.
-  - **Sync Modes:** save these settings under a name and switch between them.
-  - **Privacy:** audio is analyzed on the device and never recorded.
-  - **Controller:** it sends at most 20 updates a second as `POST /dmx`, so it works with the
-    board or the simulator and needs no firmware changes.
-- **Blackout** button on every screen. It also turns music mode off.
-- **Controller**: enter the board's address (IP or hostname, optional port). It's saved and
-  reconnected on launch. Shows the controller's name, firmware version, universe size and fixture
-  count.
+  Add a fixture (with a "next free address" suggestion), tap one to rename, re-address or delete
+  it, or swipe to delete (no confirmation). In manual mode, all 512 channels are shown below in a
+  grid, colored by fixture; tap a channel to set it directly.
+- **Mode**: switches the controller between three light modes, which run on the board itself.
+  - **Manual:** every fixture's controls: a color picker for color fixtures and a fader per
+    channel (folded under the picker). Fixture types the app has never seen get one fader per
+    channel. On an RGB Par the strobe and mode faders also get a menu of their ranges, and picking
+    a color puts it back in RGB mode and raises its dimmer if it was at 0.
+  - **Beat Sync:** the board listens with a microphone on analog pin A0. Every beat flashes the
+    lights in the next color of a palette, and the flash fades out. Sensitivity and flash length
+    are adjustable, and a meter shows the microphone's level and the beats it hears.
+  - **Gradient:** the lights fade smoothly through the palette and loop, at a fade time from 0.1
+    to 60 seconds per color.
+  - The palette has 1 to 8 colors. **Spread across lights** starts each light at a different
+    point in it, so the colors chase across the rig.
+  - While an effect runs, fixture values are kept and come back when you switch to Manual.
+- **Blackout** button on every screen. It also switches the controller back to Manual.
 - **Live updates**: the app polls the controller every 2 seconds, so changes from other phones or
   the simulator show up, without overwriting a control you're still dragging.
 - **Smooth faders**: changes are rate-limited to about 20 updates a second per fixture, and the
@@ -109,8 +109,11 @@ All screenshots are of the app connected to the simulator, with five fixtures pa
   live. Every patched
   fixture has a card, whether it was added from the simulator or by the app over HTTP, and all
   cards work the same way: change the address to re-patch, or **Remove** to unpatch.
-- **Add light** form, the **controller patch** as clients see it, a **universe** grid of all 512
-  channels, a **request log** and a **Blackout** button.
+- Runs the **light modes** like the board. It has no microphone, so beat mode is fed from the
+  window: a **Beat** button, a **metronome** at a BPM you pick, and a slider for the level the
+  API reports.
+- **Add light** form, the **controller patch** as clients see it, a grid of the **DMX output** on
+  all 512 channels, a **request log** and a **Blackout** button.
 - Options for the interface (`--host 0.0.0.0` to reach it from a phone), the port, and extra
   latency per request (`--latency`) to feel more like the board.
 
@@ -186,7 +189,7 @@ move it back.
 
 ## Tests
 
-App unit tests (model decoding, rate limiting, next-free-address maths):
+App unit tests (model decoding, mode updates, rate limiting, next-free-address maths):
 
 ```bash
 cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'platform=macOS' test
@@ -199,7 +202,7 @@ state and end with a blackout:
 cd app && TEST_RUNNER_DMXTRA_MOCK_URL=127.0.0.1:8080 xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'platform=macOS' test
 ```
 
-Simulator tests (how the light cards and the API stay in step):
+Simulator tests (light modes, the mode API, and how the light cards and the API stay in step):
 
 ```bash
 cd simulator && cargo test

@@ -1,43 +1,41 @@
 import SwiftUI
 
 enum AppTab: Hashable {
-    case fixtures, universe, music, controller
+    case connection, fixtures, mode
 }
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @State private var tab: AppTab = .fixtures
+    @State private var tab: AppTab = .connection
 
     var body: some View {
         TabView(selection: $tab) {
-            FixtureListView(showController: { tab = .controller })
-                .tabItem { Label("Fixtures", systemImage: "slider.horizontal.3") }
+            ConnectView(onConnected: { tab = .fixtures })
+                .tabItem { Label("Connection", systemImage: "antenna.radiowaves.left.and.right") }
+                .tag(AppTab.connection)
+            FixtureListView(showConnection: { tab = .connection })
+                .tabItem { Label("Fixtures", systemImage: "lightbulb.2") }
                 .tag(AppTab.fixtures)
-            UniverseView(showController: { tab = .controller })
-                .tabItem { Label("Universe", systemImage: "square.grid.4x3.fill") }
-                .tag(AppTab.universe)
-            MusicView(showController: { tab = .controller })
-                .tabItem { Label("Music", systemImage: "waveform") }
-                .tag(AppTab.music)
-            ConnectView()
-                .tabItem { Label("Controller", systemImage: "antenna.radiowaves.left.and.right") }
-                .tag(AppTab.controller)
+            ModeView(showConnection: { tab = .connection })
+                .tabItem { Label("Mode", systemImage: "wand.and.stars") }
+                .tag(AppTab.mode)
         }
         .controllerErrorAlert(model)
         .task {
             #if DEBUG
-            // Debug builds: `-DMXtraTab universe|controller` opens on that tab (for screenshots).
+            // Debug builds: `-DMXtraTab connection|fixtures|mode` opens on that tab (for screenshots).
             switch UserDefaults.standard.string(forKey: "DMXtraTab") {
-            case "universe": tab = .universe
-            case "music": tab = .music
-            case "controller": tab = .controller
+            case "connection": tab = .connection
+            case "fixtures": tab = .fixtures
+            case "mode": tab = .mode
             default: break
             }
             #endif
-            if model.addressText.isEmpty {
-                tab = .controller
-            } else {
-                await model.connectToSavedAddress()
+            guard !model.addressText.isEmpty else { return }
+            await model.connectToSavedAddress()
+            if model.connection.isConnected, tab == .connection,
+               UserDefaults.standard.string(forKey: "DMXtraTab") == nil {
+                tab = .fixtures
             }
         }
     }
@@ -46,7 +44,7 @@ struct RootView: View {
 /// Shown in place of a screen's content when there's no controller to talk to.
 struct NotConnectedView: View {
     @Environment(AppModel.self) private var model
-    let showController: () -> Void
+    let showConnection: () -> Void
 
     var body: some View {
         ContentUnavailableView {
@@ -54,22 +52,18 @@ struct NotConnectedView: View {
             case .connecting:
                 Label("Connecting…", systemImage: "antenna.radiowaves.left.and.right")
             case .unreachable:
-                Label("Controller unreachable", systemImage: "wifi.exclamationmark")
+                Label("Can't Reach Controller", systemImage: "wifi.exclamationmark")
             default:
-                Label("No controller", systemImage: "antenna.radiowaves.left.and.right.slash")
-            }
-        } description: {
-            switch model.connection {
-            case .unreachable(let message): Text(message)
-            case .connecting: Text(model.addressText)
-            default: Text("Enter the controller's address to get started.")
+                Label("Not Connected", systemImage: "antenna.radiowaves.left.and.right.slash")
             }
         } actions: {
             if case .unreachable = model.connection {
                 Button("Try Again") { Task { await model.reconnect() } }
                     .buttonStyle(.borderedProminent)
             }
-            Button("Controller Settings", action: showController)
+            if model.connection != .connecting {
+                Button("Go to Connection", action: showConnection)
+            }
         }
     }
 }

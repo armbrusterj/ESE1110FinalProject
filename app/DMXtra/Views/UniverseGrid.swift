@@ -1,58 +1,31 @@
 import SwiftUI
 
-/// All channels of the universe, shaded by the fixture that owns them.
-struct UniverseView: View {
+/// All channels of the universe, shaded by the fixture that owns them. Tap a
+/// channel to set it. Shown under the patch on the Fixtures tab in manual mode.
+struct UniverseGrid: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
-    let showController: () -> Void
 
     @State private var selectedChannel: ChannelSelection?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if !model.connection.isConnected && model.fixtures.isEmpty {
-                    NotConnectedView(showController: showController)
-                } else {
-                    grid
-                }
-            }
-            .navigationTitle("Universe")
-            .controllerChrome()
-            .sheet(item: $selectedChannel) { ChannelValueSheet(channel: $0.channel) }
-            .task(id: scenePhase) {
-                guard scenePhase == .active else { return }
-                await model.pollWhileVisible(includeUniverse: true)
-            }
-        }
-    }
-
-    private var grid: some View {
         let owners = PatchMath.ownerMap(model.fixtures)
         let tints = patchTints
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                ConnectionStatusView()
-                legend
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 4)], spacing: 4) {
-                    ForEach(1...model.universeSize, id: \.self) { channel in
-                        let value = model.universe.indices.contains(channel - 1) ? model.universe[channel - 1] : 0
-                        Button {
-                            selectedChannel = ChannelSelection(channel: channel)
-                        } label: {
-                            ChannelCell(channel: channel, value: value, owner: owners[channel],
-                                        tint: owners[channel].flatMap { tints[$0.id] })
-                        }
-                        .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 12) {
+            legend
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 54), spacing: 4)], spacing: 4) {
+                ForEach(1...model.universeSize, id: \.self) { channel in
+                    let value = model.universe.indices.contains(channel - 1) ? model.universe[channel - 1] : 0
+                    Button {
+                        selectedChannel = ChannelSelection(channel: channel)
+                    } label: {
+                        ChannelCell(channel: channel, value: value, owner: owners[channel],
+                                    tint: owners[channel].flatMap { tints[$0.id] })
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding()
         }
-        .refreshable {
-            await model.refreshFixtures()
-            await model.refreshUniverse()
-        }
+        .sheet(item: $selectedChannel) { ChannelValueSheet(channel: $0.channel) }
     }
 
     /// One color per fixture, by position in the patch.
@@ -173,7 +146,7 @@ private struct ChannelValueSheet: View {
                     }
                     LabeledContent("Current value", value: "\(currentValue)")
                 }
-                Section("New value") {
+                Section {
                     NumberField(title: "Value", value: $value, range: 0...255)
                     Slider(value: Binding(get: { Double(value) }, set: { value = Int($0.rounded()) }), in: 0...255)
                     HStack {

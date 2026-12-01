@@ -41,6 +41,15 @@ extension Color {
     }
 }
 
+extension RGBColor {
+    var color: Color { Color(dmxRed: red, green: green, blue: blue) }
+
+    init(_ color: Color, in environment: EnvironmentValues) {
+        let c = color.dmxComponents(in: environment)
+        self.init(red: c.red, green: c.green, blue: c.blue)
+    }
+}
+
 extension Fixture {
     /// What the fixture looks like, for color fixtures. White (if any) brightens
     /// it and a master dimmer (if any) scales it.
@@ -69,29 +78,13 @@ struct ColorSwatch: View {
     }
 }
 
-struct ConnectionStatusView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        HStack(spacing: 8) {
-            switch model.connection {
-            case .notConfigured:
-                Circle().fill(.gray).frame(width: 10, height: 10)
-                Text("No controller set")
-            case .connecting:
-                ProgressView().controlSize(.small)
-                Text("Connecting to \(model.addressText)…")
-            case .connected(let info):
-                Circle().fill(.green).frame(width: 10, height: 10)
-                Text("\(info.name) \(info.firmware) · \(model.addressText)")
-            case .unreachable:
-                Circle().fill(.red).frame(width: 10, height: 10)
-                Text("Unreachable · \(model.addressText)")
-            }
+extension LightMode {
+    var systemImage: String {
+        switch self {
+        case .manual: "slider.horizontal.3"
+        case .beat: "metronome"
+        case .gradient: "paintpalette"
         }
-        .font(.footnote)
-        .lineLimit(1)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -128,7 +121,7 @@ extension View {
     /// Shows `AppModel.lastError` (failed fader/blackout requests) once, app-wide.
     func controllerErrorAlert(_ model: AppModel) -> some View {
         alert(
-            "The controller said no",
+            "Something went wrong",
             isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } }),
             presenting: model.lastError
         ) { _ in

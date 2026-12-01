@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <FspTimer.h>
 #include <WiFiS3.h>
+#include <arduinoFFT.h>
 
 #include "secrets.h"  // copy include/secrets.example.h -> include/secrets.h
 
@@ -12,15 +14,20 @@
 #endif
 
 // HTTP API reference: embedded/API.md
-constexpr const char* FIRMWARE_VERSION = "0.2.0";
+constexpr const char* FIRMWARE_VERSION = "0.3.0";
 
 // ---------------------------------------------------------------------------
-// DMX universe: 512 one-byte channels. This is the single source of truth.
-// Fixtures are just named views onto ranges of it, and the DMX output streams
-// it to the fixtures over RS-485.
+// DMX universe: 512 one-byte channels. These are the manual values: what the
+// API reads and writes. Fixtures are just named views onto ranges of it.
+//
+// `output` is what actually goes out on the DMX line. In manual mode it's a
+// copy of the universe; in beat and gradient mode the effect draws the
+// fixtures' colors over that copy (see renderEffect()), so the manual look is
+// still there when you switch back.
 // ---------------------------------------------------------------------------
 constexpr uint16_t DMX_UNIVERSE_SIZE = 512;
 uint8_t universe[DMX_UNIVERSE_SIZE] = {0};  // index 0 == DMX channel 1
+uint8_t output[DMX_UNIVERSE_SIZE] = {0};
 
 // ---------------------------------------------------------------------------
 // DMX output via the RS-485 shield on the hardware UART (Serial1: D0 RX, D1 TX).
@@ -66,20 +73,26 @@ void sendDmxPacket() {
   R_IOPORT_PinCfg(&g_ioport_ctrl, dmxTxPort, dmxTxUartCfg);  // back to the UART
 
   dmxSerial.write((uint8_t)0);  // start code: dimmer/level data
-  dmxSerial.write(universe, DMX_UNIVERSE_SIZE);
+  dmxSerial.write(output, DMX_UNIVERSE_SIZE);
   lastDmxPacket = millis();
 }
 
-// Called after the universe changes so the new values go out right away
-// instead of waiting for the next periodic refresh.
-void renderOutputs() { sendDmxPacket(); }
+void renderEffect();  // below, once fixtures and modes are defined
 
-// Waits `ms` milliseconds while keeping the DMX stream going, for the long
-// waits while WiFi connects.
+// Draws the current frame into `output` and sends it. Called on every DMX
+// refresh, and right after the universe or the mode changes so the change
+// goes out without waiting.
+void renderOutputs() {
+  renderEffect();
+  sendDmxPacket();
+}
+
+// Waits `ms` milliseconds while keeping the DMX stream (and any effect) going,
+// for the long waits while WiFi connects.
 void delayWithDmx(unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
-    if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) sendDmxPacket();
+    if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) renderOutputs();
     delay(1);
   }
 }
@@ -104,7 +117,7 @@ const FixtureType FIXTURE_TYPES[] = {
     // 7-channel RGB par. strobe: 0-7 off, 8-255 slow to fast.
     // mode: 0-10 RGB (channels 1-5), 11-60 fixed color, 61-110 gradient,
     // 111-160 pulse, 161-210 jump. speed: the color or speed for modes 11-210.
-    {"par7", "RGB Par (7 ch)", 7, {"dimmer", "red", "green", "blue", "strobe", "mode", "speed"}},
+    {"par7", "RGB Par", 7, {"dimmer", "red", "green", "blue", "strobe", "mode", "speed"}},
 };
 constexpr int NUM_FIXTURE_TYPES = sizeof(FIXTURE_TYPES) / sizeof(FIXTURE_TYPES[0]);
 
@@ -179,6 +192,275 @@ void loadDefaultPatch() {
   int rgb = findTypeByKey("rgb");
   addFixture("Wash 1", rgb, 1);
   addFixture("Wash 2", rgb, 4);
+}
+
+// ---------------------------------------------------------------------------
+// Light modes. One mode for the whole controller:
+//   manual   - the fixtures show their channel values (set through the API).
+//   beat     - every fixture flashes on each beat heard by the microphone on A0,
+//              stepping to the next palette color each beat.
+//   gradient - every fixture fades smoothly through the palette colors.
+// Beat and gradient drive each fixture's color channels (and its dimmer,
+// strobe and mode channels, if it has them); other channels keep their manual
+// values. Settings are held in RAM and reset on reboot.
+// ---------------------------------------------------------------------------
+enum LightMode : uint8_t { MODE_MANUAL, MODE_BEAT, MODE_GRADIENT };
+const char* const MODE_NAMES[] = {"manual", "beat", "gradient"};
+constexpr int NUM_MODES = 3;
+
+constexpr int MAX_COLORS = 8;
+constexpr int FADE_MS_MIN = 100, FADE_MS_MAX = 60000;
+constexpr int DECAY_MS_MIN = 50, DECAY_MS_MAX = 2000;
+
+struct ModeSettings {
+  LightMode mode = MODE_MANUAL;
+  uint8_t colors[MAX_COLORS][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}};
+  uint8_t colorCount = 3;
+  bool spread = false;     // offset each fixture along the palette
+  int fadeMs = 2000;       // gradient: time to fade from one color to the next
+  int sensitivity = 50;    // beat: 0-100, higher hears more beats
+  int decayMs = 300;       // beat: how long each flash takes to fade out
+} modeSettings;
+
+int findMode(const char* name) {
+  if (!name) return -1;
+  for (int i = 0; i < NUM_MODES; i++) {
+    if (strcmp(MODE_NAMES[i], name) == 0) return i;
+  }
+  return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Microphone beat detection (beat mode only), on the bass.
+//
+// A timer interrupt reads the mic on A0 MIC_SAMPLE_RATE times a second into a
+// ring buffer, so the samples are evenly spaced however long loop() spends on
+// WiFi. Every MIC_HOP new samples, loop() runs an FFT (the arduinoFFT library)
+// over the newest MIC_FFT_SIZE samples and adds up the bass bins (about
+// 45-160 Hz: kick drums and bass lines).
+//
+// A beat is bass energy clearly above its average over the last second or so:
+// above it by a ratio set by the sensitivity, and above a noise gate. After a
+// beat, the next one needs the bass to drop back first and at least
+// MIN_BEAT_GAP_MS to pass. This is the approach of blaz-r/ESP32-music-beat-sync,
+// with fixed-rate sampling and a rising-edge check added.
+//
+// To tune it, build with MIC_DEBUG=1 and watch the serial plotter:
+//   PLATFORMIO_BUILD_FLAGS=-DMIC_DEBUG=1 pio run -t upload && pio device monitor
+// ---------------------------------------------------------------------------
+#ifndef MIC_DEBUG
+#define MIC_DEBUG 0
+#endif
+
+constexpr uint8_t MIC_PIN = A0;
+constexpr int MIC_FULL_SCALE = 16383;     // 14-bit ADC
+constexpr float MIC_SAMPLE_RATE = 4000;   // Hz: plenty for bass, light on the CPU
+constexpr uint16_t MIC_FFT_SIZE = 256;    // 64 ms window, 15.6 Hz per bin
+constexpr uint16_t MIC_HOP = 128;         // a new analysis every 32 ms
+constexpr int BASS_FIRST_BIN = 3;         // 47 Hz
+constexpr int BASS_LAST_BIN = 10;         // 156 Hz
+constexpr float BASS_NOISE_GATE = 3000;   // bass energy below this is silence; see MIC_DEBUG
+constexpr unsigned long MIN_BEAT_GAP_MS = 250;  // at most 240 beats a minute
+
+FspTimer micTimer;
+volatile bool micListening = false;
+volatile uint16_t micRing[MIC_FFT_SIZE];
+volatile uint32_t micSamplesTaken = 0;  // total since start; the ring index is this % size
+uint32_t micSamplesUsed = 0;
+
+void micSampleIsr(timer_callback_args_t*) {
+  if (!micListening) return;
+  micRing[micSamplesTaken % MIC_FFT_SIZE] = analogRead(MIC_PIN);
+  micSamplesTaken++;
+}
+
+float fftReal[MIC_FFT_SIZE];
+float fftImag[MIC_FFT_SIZE];
+ArduinoFFT<float> fft(fftReal, fftImag, MIC_FFT_SIZE, MIC_SAMPLE_RATE);
+
+struct AudioState {
+  bool started = false;
+  float average = 0;  // recent bass energy, about the last second
+  float level = 0;    // 0-100 for the API's meter, falls back slowly
+  bool armed = true;  // false after a beat until the bass drops again
+  unsigned long lastUpdate = 0;
+  unsigned long lastBeat = 0;
+  bool heardBeat = false;
+  uint32_t beats = 0;
+  uint32_t step = 0;  // palette position, +1 per beat
+} audio;
+
+void resetAudio() {
+  uint32_t beats = audio.beats;
+  audio = AudioState();
+  audio.beats = beats;  // the counter keeps going so clients can spot new beats
+}
+
+void beginMic() {
+  uint8_t type;
+  int8_t channel = FspTimer::get_available_timer(type);
+  if (channel < 0 ||
+      !micTimer.begin(TIMER_MODE_PERIODIC, type, channel, MIC_SAMPLE_RATE, 0.0f, micSampleIsr) ||
+      !micTimer.setup_overflow_irq() || !micTimer.open() || !micTimer.start()) {
+    Serial.println("ERROR: no timer for the microphone; beat mode won't hear anything");
+    return;
+  }
+  Serial.println("Microphone on A0");
+}
+
+// Starts or stops listening to match the mode. Listening costs a little CPU
+// time in the interrupt, so it's off outside beat mode.
+void updateMicListening() {
+  bool want = modeSettings.mode == MODE_BEAT;
+  if (want && !micListening) {
+    resetAudio();
+    noInterrupts();
+    micSamplesTaken = 0;
+    interrupts();
+    micSamplesUsed = 0;
+  }
+  micListening = want;
+}
+
+// Called from loop(): analyses the newest window once a hop's worth of new
+// samples is in. If loop() was busy for longer, the missed hops are skipped.
+void processMic() {
+  noInterrupts();
+  uint32_t taken = micSamplesTaken;
+  interrupts();
+  if (taken < MIC_FFT_SIZE || taken - micSamplesUsed < MIC_HOP) return;
+  micSamplesUsed = taken;
+
+  // Copy the newest window out of the ring, oldest first.
+  uint16_t lo = MIC_FULL_SCALE, hi = 0;
+  noInterrupts();
+  for (uint16_t i = 0; i < MIC_FFT_SIZE; i++) {
+    uint16_t v = micRing[(taken + i) % MIC_FFT_SIZE];
+    fftReal[i] = v;
+    fftImag[i] = 0;
+    lo = min(lo, v);
+    hi = max(hi, v);
+  }
+  interrupts();
+
+  fft.dcRemoval();
+  fft.windowing(FFTWindow::Hann, FFTDirection::Forward);
+  fft.compute(FFTDirection::Forward);
+  fft.complexToMagnitude();
+  float bass = 0;
+  for (int b = BASS_FIRST_BIN; b <= BASS_LAST_BIN; b++) bass += fftReal[b];
+
+  unsigned long now = millis();
+  float dt = audio.started ? now - audio.lastUpdate : 0;
+  audio.lastUpdate = now;
+  if (!audio.started) {
+    audio.started = true;
+    audio.average = bass;
+  }
+
+  float peak = (hi - lo) * 100.0f / MIC_FULL_SCALE;
+  audio.level = max(peak, audio.level - dt * 0.1f);  // falls 100% a second
+
+  // Sensitivity 0 needs twice the average, 100 needs 1.15 times it.
+  float ratio = 2.0f - 0.85f * modeSettings.sensitivity / 100.0f;
+  float threshold = max(BASS_NOISE_GATE, audio.average * ratio);
+  bool loud = bass > threshold;
+  bool beat = loud && audio.armed && now - audio.lastBeat >= MIN_BEAT_GAP_MS;
+  if (beat) {
+    audio.armed = false;
+    audio.lastBeat = now;
+    audio.heardBeat = true;
+    audio.beats++;
+    audio.step++;
+  } else if (!loud) {
+    audio.armed = true;
+  }
+  audio.average += (bass - audio.average) * min(1.0f, dt / 1000.0f);
+
+#if MIC_DEBUG
+  // Serial plotter: bass energy, the beat threshold, and a spike on each beat.
+  Serial.print("bass:");
+  Serial.print(bass, 0);
+  Serial.print(" threshold:");
+  Serial.print(threshold, 0);
+  Serial.print(" beat:");
+  Serial.println(beat ? threshold * 1.5f : 0, 0);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Effect rendering: manual values into `output`, then the mode's colors on top.
+// ---------------------------------------------------------------------------
+
+// Position `pos` (in palette colors) along the palette, fading between
+// neighbors. The palette loops: after the last color comes the first.
+void paletteColor(float pos, uint8_t rgb[3]) {
+  int n = modeSettings.colorCount;
+  pos = fmodf(pos, n);
+  if (pos < 0) pos += n;
+  int i = (int)pos;
+  if (i >= n) i = n - 1;
+  float t = pos - i;
+  const uint8_t* a = modeSettings.colors[i];
+  const uint8_t* b = modeSettings.colors[(i + 1) % n];
+  for (int k = 0; k < 3; k++) rgb[k] = (uint8_t)(a[k] + (b[k] - a[k]) * t + 0.5f);
+}
+
+// Writes color `rgb` at brightness `level` (0-255) to a fixture's output
+// channels, by what each channel is called. A fixture with a dimmer channel
+// gets the full color and the level on its dimmer; one without has its color
+// scaled. Channels the effect doesn't know (a par's speed) keep their values.
+void drawFixture(const Fixture& f, const uint8_t rgb[3], uint8_t level) {
+  const FixtureType& t = typeOf(f);
+  bool hasDimmer = false;
+  for (int i = 0; i < t.channelCount; i++) hasDimmer |= strcmp(t.channels[i], "dimmer") == 0;
+  uint8_t brightest = max(rgb[0], max(rgb[1], rgb[2]));
+  for (int i = 0; i < t.channelCount; i++) {
+    const char* ch = t.channels[i];
+    uint8_t& out = output[f.address - 1 + i];
+    int color = strcmp(ch, "red") == 0 ? 0 : strcmp(ch, "green") == 0 ? 1 : strcmp(ch, "blue") == 0 ? 2 : -1;
+    if (color >= 0) out = hasDimmer ? rgb[color] : rgb[color] * level / 255;
+    else if (strcmp(ch, "dimmer") == 0) out = level;
+    else if (strcmp(ch, "intensity") == 0) out = brightest * level / 255;
+    else if (strcmp(ch, "white") == 0 || strcmp(ch, "strobe") == 0) out = 0;
+    else if (strcmp(ch, "mode") == 0) out = 0;  // par: RGB mode, so channels 1-5 are in charge
+  }
+}
+
+void renderEffect() {
+  memcpy(output, universe, sizeof(output));
+  if (modeSettings.mode == MODE_MANUAL) return;
+
+  unsigned long now = millis();
+  uint8_t level = 255;
+  float base;
+  if (modeSettings.mode == MODE_GRADIENT) {
+    base = (float)(now % (unsigned long)(modeSettings.fadeMs * modeSettings.colorCount)) / modeSettings.fadeMs;
+  } else {
+    base = audio.step;
+    unsigned long since = now - audio.lastBeat;
+    if (!audio.heardBeat || since >= (unsigned long)modeSettings.decayMs) level = 0;
+    else level = 255 - since * 255 / modeSettings.decayMs;
+  }
+
+  int count = fixtureCount();
+  for (const Fixture& f : fixtures) {
+    if (!f.used) continue;
+    // With spread on, fixtures are spaced evenly around the palette in address order.
+    float offset = 0;
+    if (modeSettings.spread && count > 1) {
+      int rank = 0;
+      for (const Fixture& g : fixtures) {
+        if (g.used && (g.address < f.address || (g.address == f.address && g.id < f.id))) rank++;
+      }
+      offset = (float)rank * modeSettings.colorCount / count;
+    }
+    uint8_t rgb[3];
+    float pos = base + offset;
+    if (modeSettings.mode == MODE_BEAT) pos = floorf(pos);  // beat: whole colors, no fades
+    paletteColor(pos, rgb);
+    drawFixture(f, rgb, level);
+  }
 }
 
 WiFiServer server(80);
@@ -422,6 +704,7 @@ void handleInfo(WiFiClient& client) {
   doc["universeSize"] = DMX_UNIVERSE_SIZE;
   doc["maxFixtures"] = MAX_FIXTURES;
   doc["fixtureCount"] = fixtureCount();
+  doc["mode"] = MODE_NAMES[modeSettings.mode];
   sendJson(client, 200, doc);
 }
 
@@ -660,8 +943,113 @@ void handleSetDmx(WiFiClient& client, const String& body) {
 
 void handleBlackout(WiFiClient& client) {
   memset(universe, 0, sizeof(universe));
+  modeSettings.mode = MODE_MANUAL;  // otherwise an effect would light them again
+  updateMicListening();
   renderOutputs();
   sendResponse(client, 204);
+}
+
+void modeToJson(JsonObject obj) {
+  obj["mode"] = MODE_NAMES[modeSettings.mode];
+  JsonArray colors = obj["colors"].to<JsonArray>();
+  for (int i = 0; i < modeSettings.colorCount; i++) {
+    JsonArray c = colors.add<JsonArray>();
+    for (int k = 0; k < 3; k++) c.add(modeSettings.colors[i][k]);
+  }
+  obj["spread"] = modeSettings.spread;
+  obj["fadeMs"] = modeSettings.fadeMs;
+  obj["sensitivity"] = modeSettings.sensitivity;
+  obj["decayMs"] = modeSettings.decayMs;
+  JsonObject a = obj["audio"].to<JsonObject>();
+  a["level"] = modeSettings.mode == MODE_BEAT ? (int)(audio.level + 0.5f) : 0;
+  a["beats"] = audio.beats;
+}
+
+void handleGetMode(WiFiClient& client) {
+  JsonDocument doc;
+  modeToJson(doc.to<JsonObject>());
+  sendJson(client, 200, doc);
+}
+
+// Reads an optional integer field. Returns false (and sends a 400) if it's
+// there but not a whole number in [lo, hi].
+bool readIntField(WiFiClient& client, JsonDocument& req, const char* key, int lo, int hi, int& out) {
+  if (req[key].isNull()) return true;
+  if (!req[key].is<int>() || req[key].as<int>() < lo || req[key].as<int>() > hi) {
+    String msg = String(key) + " must be a whole number " + lo + "-" + hi;
+    sendError(client, 400, msg.c_str());
+    return false;
+  }
+  out = req[key];
+  return true;
+}
+
+// PATCH /mode: any of mode, colors, spread, fadeMs, sensitivity, decayMs.
+// Everything is validated before anything is applied.
+void handleUpdateMode(WiFiClient& client, const String& body) {
+  JsonDocument req;
+  if (deserializeJson(req, body) || !req.is<JsonObject>()) {
+    sendError(client, 400, "body must be a JSON object");
+    return;
+  }
+
+  int mode = -1;
+  if (!req["mode"].isNull()) {
+    mode = findMode(req["mode"]);
+    if (mode < 0) {
+      sendError(client, 400, "mode must be manual, beat or gradient");
+      return;
+    }
+  }
+
+  JsonArrayConst colors = req["colors"];
+  if (!req["colors"].isNull()) {
+    bool valid = !colors.isNull() && colors.size() >= 1 && colors.size() <= MAX_COLORS;
+    for (JsonVariantConst c : colors) {
+      JsonArrayConst rgb = c;
+      valid = valid && !rgb.isNull() && rgb.size() == 3 && isDmxValue(rgb[0]) &&
+              isDmxValue(rgb[1]) && isDmxValue(rgb[2]);
+    }
+    if (!valid) {
+      sendError(client, 400, "colors must be an array of 1-8 colors, each [red, green, blue] 0-255");
+      return;
+    }
+  }
+
+  if (!req["spread"].isNull() && !req["spread"].is<bool>()) {
+    sendError(client, 400, "spread must be true or false");
+    return;
+  }
+
+  int fadeMs = -1, sensitivity = -1, decayMs = -1;
+  if (!readIntField(client, req, "fadeMs", FADE_MS_MIN, FADE_MS_MAX, fadeMs)) return;
+  if (!readIntField(client, req, "sensitivity", 0, 100, sensitivity)) return;
+  if (!readIntField(client, req, "decayMs", DECAY_MS_MIN, DECAY_MS_MAX, decayMs)) return;
+
+  if (mode < 0 && colors.isNull() && req["spread"].isNull() && fadeMs < 0 && sensitivity < 0 &&
+      decayMs < 0) {
+    sendError(client, 400, "provide at least one of mode, colors, spread, fadeMs, sensitivity, decayMs");
+    return;
+  }
+
+  // Apply
+  if (mode >= 0) modeSettings.mode = (LightMode)mode;
+  if (!colors.isNull()) {
+    modeSettings.colorCount = colors.size();
+    for (int i = 0; i < modeSettings.colorCount; i++) {
+      for (int k = 0; k < 3; k++) modeSettings.colors[i][k] = colors[i][k].as<int>();
+    }
+  }
+  if (!req["spread"].isNull()) modeSettings.spread = req["spread"].as<bool>();
+  if (fadeMs >= 0) modeSettings.fadeMs = fadeMs;
+  if (sensitivity >= 0) modeSettings.sensitivity = sensitivity;
+  if (decayMs >= 0) modeSettings.decayMs = decayMs;
+  updateMicListening();
+  renderOutputs();
+
+  JsonDocument res;
+  modeToJson(res.to<JsonObject>());
+  sendJson(client, 200, res);
 }
 
 // ---------------------------------------------------------------------------
@@ -713,6 +1101,12 @@ void route(WiFiClient& client, const String& method, const String& path,
   if (path == "/blackout") {
     if (method == "POST") return handleBlackout(client);
     return sendError(client, 405, "use POST");
+  }
+
+  if (path == "/mode") {
+    if (method == "GET") return handleGetMode(client);
+    if (method == "PATCH") return handleUpdateMode(client, body);
+    return sendError(client, 405, "use GET or PATCH");
   }
 
   sendError(client, 404, "not found");
@@ -788,6 +1182,9 @@ void setup() {
   sendDmxPacket();  // start dark
   Serial.println("DMX output on D1 (shield TX), DE on D2");
 
+  analogReadResolution(14);  // microphone on A0, 0-16383
+  beginMic();
+
   loadDefaultPatch();
 
 #if WIFI_DEBUG
@@ -799,7 +1196,8 @@ void setup() {
 }
 
 void loop() {
-  if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) sendDmxPacket();
+  processMic();
+  if (millis() - lastDmxPacket >= DMX_PACKET_INTERVAL_MS) renderOutputs();
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("WiFi lost, reconnecting...");

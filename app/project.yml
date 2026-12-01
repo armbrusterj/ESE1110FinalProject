@@ -41,8 +41,6 @@ targets:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: DMXtra talks to your DMX lighting controller on the local network.
-        # Music mode listens to the room to find the beat. Audio is analyzed on the device and never recorded.
-        NSMicrophoneUsageDescription: Music mode listens to the room to make the lights follow the beat. Nothing is recorded or sent anywhere.
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
@@ -60,6 +58,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: edu.upenn.ese1110.DMXtra
         PRODUCT_NAME: DMXtra
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         # macOS only: App Sandbox with outgoing network connections (client).

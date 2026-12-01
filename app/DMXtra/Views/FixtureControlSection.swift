@@ -1,74 +1,48 @@
 import SwiftUI
 
-/// Faders (and a color picker for color fixtures) for one fixture.
-struct FixtureControlView: View {
+/// One fixture's controls on the Mode tab in manual mode: a color picker for
+/// color fixtures, and a fader for every channel. A color fixture's faders are
+/// folded away under the picker.
+struct FixtureControlSection: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.self) private var environment
-    let fixtureID: Fixture.ID
+    let fixture: Fixture
 
-    @State private var editing: Fixture?
+    @State private var showingChannels = false
 
     var body: some View {
-        Group {
-            if let fixture = model.fixture(id: fixtureID) {
-                controls(for: fixture)
-            } else {
-                ContentUnavailableView(
-                    "Fixture removed",
-                    systemImage: "questionmark.square.dashed",
-                    description: Text("This fixture is no longer in the patch.")
-                )
-            }
-        }
-        .controllerChrome()
-        .sheet(item: $editing) { EditFixtureView(fixture: $0) }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            await model.pollWhileVisible()
-        }
-    }
-
-    private func controls(for fixture: Fixture) -> some View {
-        Form {
-            Section {
-                LabeledContent("Type", value: model.typeLabel(for: fixture))
-                LabeledContent("Channels", value: fixture.addressLabel)
-            }
-
+        Section {
             if fixture.isColorFixture {
-                Section("Color") {
-                    HStack {
-                        ColorPicker("Color", selection: colorBinding(for: fixture), supportsOpacity: false)
-                        if let preview = fixture.previewColor {
-                            ColorSwatch(color: preview, size: 32)
-                        }
+                HStack {
+                    ColorPicker("Color", selection: colorBinding, supportsOpacity: false)
+                    if let preview = fixture.previewColor {
+                        ColorSwatch(color: preview, size: 32)
                     }
                 }
-            }
-
-            Section("Channels") {
-                ForEach(Array(fixture.channels.enumerated()), id: \.offset) { index, name in
-                    ChannelFader(
-                        name: name,
-                        channel: fixture.address + index,
-                        value: valueBinding(fixture: fixture, index: index),
-                        ranges: ChannelRanges.ranges(type: fixture.type, channel: name),
-                        onEditingChanged: { model.setEditing($0, fixtureID: fixture.id) }
-                    )
+                DisclosureGroup("Channels", isExpanded: $showingChannels) {
+                    faders
                 }
+            } else {
+                faders
             }
-        }
-        .formStyle(.grouped)
-        .navigationTitle(fixture.name)
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button("Edit") { editing = fixture }
-            }
+        } header: {
+            Text(fixture.name)
         }
     }
 
-    private func valueBinding(fixture: Fixture, index: Int) -> Binding<Double> {
+    private var faders: some View {
+        ForEach(Array(fixture.channels.enumerated()), id: \.offset) { index, name in
+            ChannelFader(
+                name: name,
+                channel: fixture.address + index,
+                value: valueBinding(index: index),
+                ranges: ChannelRanges.ranges(type: fixture.type, channel: name),
+                onEditingChanged: { model.setEditing($0, fixtureID: fixture.id) }
+            )
+        }
+    }
+
+    private func valueBinding(index: Int) -> Binding<Double> {
         Binding(
             get: {
                 let f = model.fixture(id: fixture.id) ?? fixture
@@ -79,7 +53,7 @@ struct FixtureControlView: View {
     }
 
     /// Two-way bridge between the color picker and the red/green/blue faders.
-    private func colorBinding(for fixture: Fixture) -> Binding<Color> {
+    private var colorBinding: Binding<Color> {
         Binding(
             get: {
                 guard let f = model.fixture(id: fixture.id), let rgb = f.rgbChannelIndices else { return .black }
@@ -130,10 +104,6 @@ struct ChannelFader: View {
             }
             Slider(value: $value, in: 0...255) {
                 Text(name.capitalized)
-            } minimumValueLabel: {
-                Text("0").font(.caption2)
-            } maximumValueLabel: {
-                Text("255").font(.caption2)
             } onEditingChanged: { onEditingChanged($0) }
             .tint(Color.channelTint(name))
         }

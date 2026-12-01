@@ -48,7 +48,19 @@ This differs from real DMX fixtures on the board's output, which have their star
 the fixture itself and stay there even if their patched fixture moves.
 
 It starts in the same state as the board: fixtures "Wash 1" (address 1) and "Wash 2" (address 4),
-each with an RGB light.
+each with an RGB light, in manual mode.
+
+## Light modes
+
+The simulator runs the board's light modes (`GET`/`PATCH /mode`): manual, beat and gradient, with
+the same palette, spread and timing settings and the same validation. As on the board, the
+universe holds the manual values that `/fixtures` and `/dmx` report, and the effect is drawn over
+them on the way out, so the light cards and the output grid show the effect.
+
+The board hears beats through a microphone on A0. The simulator has none, so the **Mode** panel
+stands in for it: **Beat** sends one beat, **Metronome** sends them steadily at the BPM you set,
+and **Level** sets the `audio.level` the API reports. Like the board, beats only count in beat
+mode. The panel can also switch the mode, the same as `PATCH /mode`.
 
 ## The window
 
@@ -61,15 +73,20 @@ each with an RGB light.
 - **Add light**: name, type and address. Leave **Also patch it on the controller** ticked to patch
   it as a fixture too, the same as `POST /fixtures`, so clients see it.
 - **Controller patch**: the fixtures as the API reports them.
-- **Universe**: all 512 channels; patched channels are outlined in blue. Hover a cell for its value.
+- **Mode**: the light mode and palette, and the simulated microphone (see above).
+- **DMX output**: all 512 channels as they go out on the line, effect included; patched channels
+  are outlined in blue. Hover a cell for its value (and its manual value, if the effect changed it).
 - **Requests**: a log of recent API calls and their status codes.
-- **Blackout** sets every channel to 0, same as `POST /blackout`.
+- **Blackout** sets every channel to 0 and switches to manual mode, same as `POST /blackout`.
 
 State is held in memory and resets when you quit, just as the board resets on reboot.
 
 ## Code
 
 - `src/state.rs`: universe, patch and lights, and the link between each fixture and its light.
+- `src/effect.rs`: the light modes, ported from the firmware's `renderEffect()`.
 - `src/api.rs`: the HTTP server and a port of the firmware's router and handlers. Requests are
   handled one at a time, like the board.
-- `src/ui.rs`: the egui window. `cargo test` runs its tests of how cards and the API stay in step.
+- `src/ui.rs`: the egui window.
+
+`cargo test` runs tests of the effects, the mode API, and how cards and the API stay in step.

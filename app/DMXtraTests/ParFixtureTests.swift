@@ -41,32 +41,4 @@ struct ParFixtureTests {
         #expect(f.rgbChannelIndices.map { [$0.red, $0.green, $0.blue] } == [1, 2, 3])
         #expect(f.dimmerChannelIndex == 0)
     }
-
-    @Test func musicKeepsAParOnRGBWhileItDrivesTheColors() {
-        var e = SyncEngine(config: SyncConfig(bpmMode: .manual))
-        e.step(MusicFrame(bass: 1, mid: 1, high: 1), at: 0)
-        let values = e.values(for: par())
-        // dimmer follows the bass, colors their defaults, strobe and speed left alone, mode on RGB.
-        #expect(values[0] == 255)
-        #expect(values[4] == nil)
-        #expect(values[5] == 0)
-        #expect(values[6] == nil)
-    }
-
-    @Test func aParWithItsColorsOffKeepsItsOwnProgram() {
-        var config = SyncConfig(bpmMode: .manual)
-        for color in ["red", "green", "blue"] { config.setSync(.off, fixture: "Par", channel: color) }
-        var e = SyncEngine(config: config)
-        e.step(MusicFrame(bass: 1), at: 0)
-        let values = e.values(for: par())
-        #expect(values[0] == 255)   // dimmer still follows the bass
-        #expect(values[5] == nil)   // mode left as set
-    }
-
-    @Test func colorShiftPutsTheParOnRGB() {
-        var config = SyncConfig()
-        config.setMode(.colorShift, forFixture: "Par")
-        let e = SyncEngine(config: config)
-        #expect(e.values(for: par())[5] == 0)
-    }
 }

@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tiny_http::{Header, Request, Response, Server};
 
+use crate::effect::{self, LightMode};
 use crate::state::*;
 
 const MAX_BODY: usize = 4096;
@@ -116,10 +117,15 @@ pub fn route(sim: &mut Sim, method: &str, path: &str, query: &str, body: &str) -
         },
         "/blackout" => match method {
             "POST" => {
-                sim.universe = [0; UNIVERSE_SIZE];
+                sim.blackout();
                 empty(204)
             }
             _ => err(405, "use POST"),
+        },
+        "/mode" => match method {
+            "GET" => ok(200, mode_json(sim)),
+            "PATCH" => update_mode(sim, body),
+            _ => err(405, "use GET or PATCH"),
         },
         _ if path.starts_with("/fixtures/") => {
             let idx = parse_uint(&path[10..])
@@ -196,6 +202,7 @@ fn info(sim: &Sim) -> Reply {
         "universeSize": UNIVERSE_SIZE,
         "maxFixtures": MAX_FIXTURES,
         "fixtureCount": sim.fixtures.len(),
+        "mode": sim.mode.mode.key(),
     }))
 }
 
@@ -354,4 +361,187 @@ fn set_dmx(sim: &mut Sim, body: &str) -> Reply {
         sim.universe[start as usize - 1 + i] = as_int(v).unwrap() as u8;
     }
     ok(200, json!({ "start": start, "count": values.len() }))
+}
+
+fn mode_json(sim: &Sim) -> Value {
+    let m = &sim.mode;
+    let level = if m.mode == LightMode::Beat { sim.audio.level } else { 0 };
+    json!({
+        "mode": m.mode.key(),
+        "colors": m.colors,
+        "spread": m.spread,
+        "fadeMs": m.fade_ms,
+        "sensitivity": m.sensitivity,
+        "decayMs": m.decay_ms,
+        "audio": { "level": level, "beats": sim.audio.beats },
+    })
+}
+
+/// An optional whole-number field in [lo, hi]: Ok(None) if absent, Err if invalid.
+fn int_field(req: &Value, key: &str, (lo, hi): (i64, i64)) -> Result<Option<i64>, Reply> {
+    let v = get(req, key);
+    if v.is_null() {
+        return Ok(None);
+    }
+    match as_int(v) {
+        Some(n) if (lo..=hi).contains(&n) => Ok(Some(n)),
+        _ => Err(err(400, &format!("{key} must be a whole number {lo}-{hi}"))),
+    }
+}
+
+/// PATCH /mode: any of mode, colors, spread, fadeMs, sensitivity, decayMs.
+/// Everything is validated before anything is applied.
+fn update_mode(sim: &mut Sim, body: &str) -> Reply {
+    let req = match serde_json::from_str::<Value>(body) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => return err(400, "body must be a JSON object"),
+    };
+
+    let mut mode = None;
+    if !get(&req, "mode").is_null() {
+        match get(&req, "mode").as_str().and_then(LightMode::from_key) {
+            Some(m) => mode = Some(m),
+            None => return err(400, "mode must be manual, beat or gradient"),
+        }
+    }
+
+    let mut colors = None;
+    if !get(&req, "colors").is_null() {
+        let parsed: Option<Vec<[u8; 3]>> = get(&req, "colors")
+            .as_array()
+            .filter(|a| (1..=effect::MAX_COLORS).contains(&a.len()))
+            .and_then(|a| {
+                a.iter()
+                    .map(|c| match c.as_array() {
+                        Some(rgb) if rgb.len() == 3 && rgb.iter().all(is_dmx_value) => {
+                            Some(std::array::from_fn(|k| as_int(&rgb[k]).unwrap() as u8))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+        match parsed {
+            Some(p) => colors = Some(p),
+            None => return err(400, "colors must be an array of 1-8 colors, each [red, green, blue] 0-255"),
+        }
+    }
+
+    let spread = get(&req, "spread");
+    if !spread.is_null() && !spread.is_boolean() {
+        return err(400, "spread must be true or false");
+    }
+    let spread = spread.as_bool();
+
+    let fade_ms = match int_field(&req, "fadeMs", effect::FADE_MS) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let sensitivity = match int_field(&req, "sensitivity", effect::SENSITIVITY) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let decay_ms = match int_field(&req, "decayMs", effect::DECAY_MS) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+
+    if mode.is_none() && colors.is_none() && spread.is_none() && fade_ms.is_none() && sensitivity.is_none()
+        && decay_ms.is_none()
+    {
+        return err(400, "provide at least one of mode, colors, spread, fadeMs, sensitivity, decayMs");
+    }
+
+    // Apply
+    if let Some(m) = mode {
+        sim.set_light_mode(m);
+    }
+    if let Some(c) = colors {
+        sim.mode.colors = c;
+    }
+    if let Some(s) = spread {
+        sim.mode.spread = s;
+    }
+    if let Some(v) = fade_ms {
+        sim.mode.fade_ms = v as u32;
+    }
+    if let Some(v) = sensitivity {
+        sim.mode.sensitivity = v as u8;
+    }
+    if let Some(v) = decay_ms {
+        sim.mode.decay_ms = v as u32;
+    }
+    ok(200, mode_json(sim))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(sim: &mut Sim, body: &str) -> (u16, Value) {
+        let r = route(sim, "PATCH", "/mode", "", body);
+        (r.status, serde_json::from_str(&r.body.unwrap_or_default()).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn mode_starts_manual_and_patches_any_field() {
+        let mut sim = Sim::new();
+        let r = route(&mut sim, "GET", "/mode", "", "");
+        let v: Value = serde_json::from_str(&r.body.unwrap()).unwrap();
+        assert_eq!(v["mode"], "manual");
+        assert_eq!(v["colors"].as_array().unwrap().len(), 3);
+
+        let (status, v) = patch(&mut sim, r#"{"mode":"gradient","colors":[[1,2,3]],"fadeMs":500,"spread":true}"#);
+        assert_eq!(status, 200);
+        assert_eq!((v["mode"].as_str(), v["fadeMs"].as_i64(), v["spread"].as_bool()), (Some("gradient"), Some(500), Some(true)));
+        assert_eq!(v["colors"], json!([[1, 2, 3]]));
+        assert_eq!(v["sensitivity"], 50, "fields not sent are kept");
+    }
+
+    #[test]
+    fn mode_validation_applies_nothing_on_error() {
+        let mut sim = Sim::new();
+        for (body, msg) in [
+            (r#"{"mode":"disco"}"#, "mode must be manual, beat or gradient"),
+            (r#"{"mode":"beat","colors":[]}"#, "colors must be an array of 1-8 colors, each [red, green, blue] 0-255"),
+            (r#"{"colors":[[1,2]]}"#, "colors must be an array of 1-8 colors, each [red, green, blue] 0-255"),
+            (r#"{"colors":[[1,2,256]]}"#, "colors must be an array of 1-8 colors, each [red, green, blue] 0-255"),
+            (r#"{"spread":1}"#, "spread must be true or false"),
+            (r#"{"mode":"beat","fadeMs":99}"#, "fadeMs must be a whole number 100-60000"),
+            (r#"{"sensitivity":101}"#, "sensitivity must be a whole number 0-100"),
+            (r#"{"decayMs":2.5}"#, "decayMs must be a whole number 50-2000"),
+            (r#"{}"#, "provide at least one of mode, colors, spread, fadeMs, sensitivity, decayMs"),
+            ("[]", "body must be a JSON object"),
+        ] {
+            let (status, v) = patch(&mut sim, body);
+            assert_eq!((status, v["error"].as_str()), (400, Some(msg)), "{body}");
+        }
+        assert_eq!(sim.mode.mode, LightMode::Manual);
+    }
+
+    #[test]
+    fn effects_leave_the_manual_values_alone_and_blackout_ends_them() {
+        let mut sim = Sim::new();
+        route(&mut sim, "POST", "/dmx", "", r#"{"values":[10,20,30]}"#);
+        patch(&mut sim, r#"{"mode":"gradient","colors":[[255,0,0]]}"#);
+        assert_eq!(sim.output()[0..3], [255, 0, 0]);
+        let r = route(&mut sim, "GET", "/fixtures/1", "", "");
+        let v: Value = serde_json::from_str(&r.body.unwrap()).unwrap();
+        assert_eq!(v["values"], json!([10, 20, 30]), "the API reads the manual values");
+
+        route(&mut sim, "POST", "/blackout", "", "");
+        assert_eq!(sim.mode.mode, LightMode::Manual);
+        assert_eq!(sim.output()[0..3], [0, 0, 0]);
+    }
+
+    #[test]
+    fn beats_only_count_in_beat_mode() {
+        let mut sim = Sim::new();
+        sim.beat();
+        assert_eq!(sim.audio.beats, 0);
+        patch(&mut sim, r#"{"mode":"beat"}"#);
+        sim.beat();
+        sim.audio.level = 40;
+        let (_, v) = patch(&mut sim, r#"{"sensitivity":80}"#);
+        assert_eq!(v["audio"], json!({"level": 40, "beats": 1}));
+    }
 }
