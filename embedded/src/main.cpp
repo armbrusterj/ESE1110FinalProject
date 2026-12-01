@@ -1,7 +1,9 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <ArduinoMDNS.h>
 #include <FspTimer.h>
 #include <WiFiS3.h>
+#include <WiFiUdp.h>
 #include <arduinoFFT.h>
 
 #include "secrets.h"  // copy include/secrets.example.h -> include/secrets.h
@@ -11,6 +13,15 @@
 //   PLATFORMIO_BUILD_FLAGS=-DWIFI_DEBUG=1 pio run -t upload
 #ifndef WIFI_DEBUG
 #define WIFI_DEBUG 0
+#endif
+
+// The board's name on the network: it answers to http://dmxtra.local (mDNS)
+// and gives this name to the router as its DHCP hostname. Letters, digits and
+// hyphens only. To run two boards on one network, give one another name for a
+// build without editing this file:
+//   PLATFORMIO_BUILD_FLAGS='-DHOSTNAME=\"dmxtra-2\"' pio run -t upload
+#ifndef HOSTNAME
+#define HOSTNAME "dmxtra"
 #endif
 
 // HTTP API reference: embedded/API.md
@@ -553,6 +564,42 @@ bool scanAndReport() {
   return found;
 }
 
+// ---------------------------------------------------------------------------
+// mDNS: answers queries for HOSTNAME.local with this board's IP, and
+// advertises the HTTP API as a _http._tcp service. Only works on networks that
+// pass multicast between devices (most home routers and hotspots do; many
+// campus and office networks don't), so the IP address always works too.
+// ---------------------------------------------------------------------------
+WiFiUDP mdnsUdp;
+MDNS mdns(mdnsUdp);
+bool mdnsRunning = false;
+constexpr unsigned long MDNS_POLL_INTERVAL_MS = 50;  // each poll is a round trip to the WiFi chip
+unsigned long lastMdnsPoll = 0;
+
+// (Re)starts mDNS on the current IP. Called after every (re)connect, since the
+// IP can change and the multicast socket doesn't survive a dropped connection.
+void startMdns() {
+  mdnsUdp.stop();  // beginMulticast() refuses while a socket is still open
+  mdnsRunning = mdns.begin(WiFi.localIP(), HOSTNAME);
+  if (!mdnsRunning) {
+    Serial.println("mDNS didn't start: use the IP address");
+    return;
+  }
+  static bool serviceAdded = false;
+  if (!serviceAdded) {
+    serviceAdded = mdns.addServiceRecord("DMXtra._http", 80, MDNSServiceTCP);
+  }
+  Serial.print("Also at http://");
+  Serial.print(HOSTNAME);
+  Serial.println(".local (if this network passes mDNS)");
+}
+
+void pollMdns() {
+  if (!mdnsRunning || millis() - lastMdnsPoll < MDNS_POLL_INTERVAL_MS) return;
+  lastMdnsPoll = millis();
+  mdns.run();
+}
+
 void connectWiFi() {
   static bool infoPrinted = false;
 
@@ -562,6 +609,8 @@ void connectWiFi() {
   }
 
   if (!infoPrinted) printWiFiModuleInfo();
+
+  WiFi.setHostname(HOSTNAME);  // must come before begin()
 
   while (WiFi.status() != WL_CONNECTED) {
     Serial.print("Connecting to ");
@@ -597,6 +646,8 @@ void connectWiFi() {
   Serial.print("Signal strength (RSSI): ");
   Serial.print(WiFi.RSSI());
   Serial.println(" dBm");
+
+  startMdns();
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,6 +1254,7 @@ void loop() {
     Serial.println("WiFi lost, reconnecting...");
     connectWiFi();
   }
+  pollMdns();
 
   WiFiClient client = server.available();
   if (client) {

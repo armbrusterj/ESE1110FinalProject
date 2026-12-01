@@ -90,8 +90,10 @@ color picker doesn't flood the board. Polls don't overwrite a change that is sti
 
 ### Against the board
 
-Enter the board's IP address (e.g. `10.103.210.50`) in the Connection tab. Port 80 is the default,
-so no port is needed. The phone or Mac must be on the same network as the board.
+Enter `dmxtra.local` or the board's IP address (e.g. `10.103.210.50`) in the Connection tab. Port 80
+is the default, so no port is needed. The phone or Mac must be on the same network as the board.
+`dmxtra.local` needs a network that passes mDNS (most home routers and hotspots do, many campus
+networks don't); the IP address always works.
 
 The address is saved in `UserDefaults` and reconnected on launch. It can also be passed on the
 command line, which is handy for the Mac build: `DMXtra.app/Contents/MacOS/DMXtra -controllerAddress 127.0.0.1:8080`.

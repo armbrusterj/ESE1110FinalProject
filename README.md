@@ -39,7 +39,8 @@ RGBW and Dimmer).
 ### Controller (firmware)
 
 - Runs on an **Arduino UNO R4 WiFi** and joins your WiFi network. It prints its IP address on the
-  serial monitor at startup.
+  serial monitor at startup, and also answers to **`dmxtra.local`** (mDNS) on networks that allow
+  it.
 - Holds a **512-channel DMX universe** (values 0–255): the manual values. Fixtures are named
   views onto it.
 - Keeps a **patch of up to 32 fixtures**, each with a name, a type and a start address. Fixtures
@@ -165,8 +166,14 @@ Needs [PlatformIO](https://platformio.org) (the VS Code extension or the CLI).
    cd embedded && pio run -t upload && pio device monitor
    ```
 
-3. Note the IP address it prints, and enter it in the app's **Connection** tab. Port 80 is the
-   default, so no port is needed. Your phone or Mac must be on the same network as the board.
+3. In the app's **Connection** tab, enter `dmxtra.local`, or the IP address the board prints.
+   Port 80 is the default, so no port is needed. Your phone or Mac must be on the same network as
+   the board.
+
+   `dmxtra.local` works on most home routers and phone hotspots. Many campus and office networks
+   block the multicast traffic mDNS needs, so if the name doesn't connect, use the IP address. To
+   use another name (say, for a second board), build with
+   `PLATFORMIO_BUILD_FLAGS='-DHOSTNAME=\"dmxtra-2\"' pio run -t upload`.
 
 #### DMX shield and fixtures
 

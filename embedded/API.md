@@ -2,6 +2,8 @@
 
 Firmware `0.3.0`. The controller runs on port 80 over plain HTTP. All bodies are JSON.
 
+The controller is at the IP address it prints on the serial monitor at startup. On networks that pass mDNS it also answers to `http://dmxtra.local` and advertises itself as an `_http._tcp` service named `DMXtra`. The name can be changed at build time with `-DHOSTNAME`.
+
 ## Model
 
 - **Universe**: 512 DMX channels, numbered 1–512, each holding a value from 0 to 255. These are the **manual values**: what `/dmx` and the fixtures' `values` read and write. In manual mode the controller sends them out of its DMX port continuously, so a change goes out to the fixtures within a frame (about 25 ms).

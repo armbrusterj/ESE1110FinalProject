@@ -16,7 +16,8 @@ cd simulator && cargo run --release
 The API is then at `http://127.0.0.1:8080`. In the DMXtra app, enter `127.0.0.1:8080` on the
 **Connection** tab.
 
-To reach it from a phone on the same WiFi, bind every interface and use your computer's IP address:
+To reach it from a phone on the same WiFi, bind every interface and use your computer's IP address
+(or its own `.local` name, shown under System Settings > General > Sharing):
 
 ```bash
 cd simulator && cargo run --release -- --host 0.0.0.0 --port 8080
