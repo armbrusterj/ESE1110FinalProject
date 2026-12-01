@@ -2,6 +2,7 @@
   "folders": [
     { "path": "embedded" },
     { "path": "app" },
+    { "path": "simulator" },
     { "path": "." }
   ]
 }

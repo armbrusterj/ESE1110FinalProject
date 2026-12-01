@@ -14,12 +14,12 @@ cd simulator && cargo run --release
 ```
 
 The API is then at `http://127.0.0.1:8080`. In the DMXtra app, enter `127.0.0.1:8080` on the
-**Controller** tab.
+**Connection** tab.
 
 To reach it from a phone on the same WiFi, bind every interface and use your computer's IP address:
 
 ```bash
-cargo run --release -- --host 0.0.0.0 --port 8080
+cd simulator && cargo run --release -- --host 0.0.0.0 --port 8080
 ```
 
 Options:
@@ -64,7 +64,7 @@ mode. The panel can also switch the mode, the same as `PATCH /mode`.
 
 ## The window
 
-![The simulator window](../docs/images/simulator.png)
+![The simulator window in gradient mode](../docs/images/simulator.png)
 
 - **Lights**: one card per light, showing its output color, channel values and start address.
   Change the address (drag or type) to re-patch the fixture, the same as `PATCH /fixtures/{id}`

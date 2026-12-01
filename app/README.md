@@ -17,10 +17,10 @@ app/
 │   ├── Info.plist           written by XcodeGen from project.yml
 │   ├── DMXtra-macOS.entitlements
 │   ├── Assets.xcassets/     App icon (iOS 1024 master + macOS sizes)
-│   ├── Model/               Codable models, patch maths, update throttle
+│   ├── Model/               Codable models, patch math, par channel ranges, update throttle
 │   ├── Networking/          ControllerClient actor, errors, address parsing
 │   ├── State/               AppModel (app state, polling, hold-back while editing, light mode)
-│   └── Views/               Fixtures, fixture control, patch editing, universe, mode, controller
+│   └── Views/               Connection, fixture list + universe grid, patch editing, Mode tab, fixture controls
 └── DMXtraTests/             Swift Testing unit tests (+ opt-in integration tests against a controller)
 ```
 
@@ -82,8 +82,7 @@ The **Mode** tab picks the controller's light mode. The mode runs on the control
   light a different starting point in the palette, in address order, instead of the same color.
 
 While an effect is running, the fixtures keep their manual values, which show again when you
-switch back to Manual. Blackout also switches
-the controller back to Manual.
+switch back to Manual. Blackout also switches the controller back to Manual.
 
 Mode changes are shown right away and sent as `PATCH /mode`, one request at a time and at most 20
 a second, with changes made in between merged into the next request, so dragging a slider or the
@@ -122,8 +121,8 @@ cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'plat
 cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'generic/platform=iOS Simulator' build
 ```
 
-Unit tests cover model decoding (using the JSON from API.md), mode updates, the rate-limiting
-logic, and the next-free-address calculation. The `MockServerIntegrationTests` suite drives the real
+Unit tests cover model decoding (using the JSON from API.md), mode updates, the RGB Par's channel
+ranges, the rate-limiting logic, and the next-free-address calculation. The `MockServerIntegrationTests` suite drives the real
 `ControllerClient` and `AppModel` against a running simulator (or board). It is skipped unless
 `DMXTRA_MOCK_URL` is set. Note that it changes the controller's state and ends with a blackout:
 
@@ -156,8 +155,9 @@ The board handles one connection at a time and closes it after each response, so
   a second. While an update is waiting, a newer value for the same channel replaces it (changes to
   different channels are merged), and the last value is always sent after the user lets go.
   (`ThrottleCore` and `FixtureUpdateThrottle` in `Model/UpdateThrottle.swift`.)
-- **Polling.** While the Fixtures, fixture control, or Universe screens are visible, the app polls
-  `GET /fixtures` and `GET /mode` every 2 seconds (the Universe screen also polls `GET /dmx`), so
-  changes from other clients show up. The Mode tab polls `GET /mode` every half second in beat
-  mode, for the microphone meter. Polls never overwrite a fixture that's being edited: updates for it are held back
-  while a control is held, while an update is waiting or in flight, and for 1.5 s afterwards.
+- **Polling.** While the Fixtures tab is visible, the app polls `GET /fixtures`, `GET /mode` and
+  `GET /dmx` every 2 seconds, so changes from other clients show up. The Mode tab polls
+  `GET /fixtures` every 2 seconds and `GET /mode` every 2 seconds, or every half second in beat
+  mode for the microphone meter. Polls never overwrite a fixture that's being edited: updates for
+  it are held back while a control is held, while an update is waiting or in flight, and for 1.5 s
+  afterwards. Mode settings are held back the same way.

@@ -17,21 +17,22 @@ board so you can work on the app without any hardware.
 
 ### iPhone
 
-| Fixtures | Fixture control | Universe | Controller |
-|:---:|:---:|:---:|:---:|
-| <img src="docs/images/ios-fixtures.png" width="200" alt="Fixture list"> | <img src="docs/images/ios-fixture-control.png" width="200" alt="Fixture control with color picker and faders"> | <img src="docs/images/ios-universe.png" width="200" alt="Universe grid"> | <img src="docs/images/ios-controller.png" width="200" alt="Controller connection screen"> |
+| Connection | Fixtures | Mode: Manual | Mode: Beat Sync | Mode: Gradient |
+|:---:|:---:|:---:|:---:|:---:|
+| <img src="docs/images/ios-connection.png" width="160" alt="Connection tab, connected to the controller"> | <img src="docs/images/ios-fixtures.png" width="160" alt="Fixture list with the universe grid below"> | <img src="docs/images/ios-mode.png" width="160" alt="Manual mode, a color picker per fixture"> | <img src="docs/images/ios-mode-beat.png" width="160" alt="Beat Sync mode with the microphone meter, sensitivity and flash length"> | <img src="docs/images/ios-mode-gradient.png" width="160" alt="Gradient mode with fade time and palette"> |
 
 ### Mac
 
-| Fixtures | Universe |
+| Fixtures | Mode |
 |:---:|:---:|
-| <img src="docs/images/mac-fixtures.png" width="420" alt="Mac fixture list"> | <img src="docs/images/mac-universe.png" width="420" alt="Mac universe grid"> |
+| <img src="docs/images/mac-fixtures.png" width="420" alt="Mac fixture list and universe grid"> | <img src="docs/images/mac-mode.png" width="420" alt="Mac Mode tab in manual mode"> |
 
 ### Simulator
 
-![The DMXtra simulator window, with one card per light](docs/images/simulator.png)
+![The DMXtra simulator window in gradient mode, with one card per light](docs/images/simulator.png)
 
-All screenshots are of the app connected to the simulator, with five fixtures patched.
+All screenshots are of the app connected to the simulator, with five fixtures patched (RGB, RGB Par,
+RGBW and Dimmer).
 
 ## Features
 
@@ -148,7 +149,7 @@ cd app && xcodegen generate && open DMXtra.xcodeproj
 ```
 
 Pick the **DMXtra** scheme and **My Mac** or an iPhone simulator, then press ⌘R. In the app's
-**Controller** tab, enter `127.0.0.1:8080` and tap **Connect**. To run on a real iPhone, choose your
+**Connection** tab, enter `127.0.0.1:8080` and tap **Connect**. To run on a real iPhone, choose your
 team under *Signing & Capabilities* and allow the Local Network prompt on first launch. See
 [`app/README.md`](app/README.md) for command-line builds and more detail.
 
@@ -164,7 +165,7 @@ Needs [PlatformIO](https://platformio.org) (the VS Code extension or the CLI).
    cd embedded && pio run -t upload && pio device monitor
    ```
 
-3. Note the IP address it prints, and enter it in the app's **Controller** tab. Port 80 is the
+3. Note the IP address it prints, and enter it in the app's **Connection** tab. Port 80 is the
    default, so no port is needed. Your phone or Mac must be on the same network as the board.
 
 #### DMX shield and fixtures
@@ -189,7 +190,7 @@ move it back.
 
 ## Tests
 
-App unit tests (model decoding, mode updates, rate limiting, next-free-address maths):
+App unit tests (model decoding, mode updates, rate limiting, next-free-address math):
 
 ```bash
 cd app && xcodebuild -project DMXtra.xcodeproj -scheme DMXtra -destination 'platform=macOS' test
